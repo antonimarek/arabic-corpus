@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-23 — Keep the database awake
+
+- Two daily crons call `/api/keep-warm`, which makes a few small reads so that
+  Supabase doesn't pause the free project when the app goes unused.
+
 ## 2026-12-23 — Shadowing
 
 - **Shadowing** (`/shadow`, linked from Today and from texts with audio). Repeat

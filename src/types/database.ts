@@ -773,6 +773,12 @@ export type Database = {
           },
         ];
       };
+      study_days: {
+        Row: { owner_id: string; day: string };
+        Insert: { owner_id?: string; day?: string };
+        Update: { owner_id?: string; day?: string };
+        Relationships: [];
+      };
       search_misses: {
         Row: {
           id: string;

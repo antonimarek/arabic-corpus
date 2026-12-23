@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { markStudyDay } from "@/app/(app)/shadow/actions";
 import { saveTextLineStarts } from "@/app/(app)/texts/audio-actions";
 import { ActionBar } from "@/components/daily-session";
 import { FocusMode } from "@/components/focus-mode";
@@ -60,6 +61,7 @@ export function ShadowPlayer({ text }: { text: ShadowText }) {
   const takeRef = useRef<HTMLAudioElement>(null);
   const runRef = useRef<AbortController | null>(null);
   const micRef = useRef<MediaStream | null>(null);
+  const studiedRef = useRef<string | null>(null);
 
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
@@ -183,6 +185,19 @@ export function ShadowPlayer({ text }: { text: ShadowText }) {
     };
   }, [running]);
 
+  /** One full line makes it a study day. If saving fails, the next line retries. */
+  const countToday = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (studiedRef.current === today) return;
+    studiedRef.current = today;
+    const retry = () => {
+      studiedRef.current = null;
+    };
+    markStudyDay().then(({ error }) => {
+      if (error) retry();
+    }, retry);
+  };
+
   const practise = async (from: number) => {
     const el = audioRef.current;
     if (!el || !loaded) return;
@@ -211,6 +226,7 @@ export function ShadowPlayer({ text }: { text: ShadowText }) {
             await playSpan(el, whole, signal);
             await sleep(600, signal);
           }
+          countToday();
           continue;
         }
         // Piece by piece, then the line in one go.
@@ -230,6 +246,7 @@ export function ShadowPlayer({ text }: { text: ShadowText }) {
             await sleep(turn, signal);
           }
         }
+        countToday();
       }
       stop();
       closeMic();

@@ -10,6 +10,8 @@
   timing" moves a start and saves it.
 - **Hear yourself.** With the microphone on, your turn is recorded and played
   back. Takes stay in memory and are never uploaded.
+- **Counts as study.** One full line marks the day on Today and keeps the
+  streak. Needs the migration `20261223150000_study_days.sql`.
 - Recordings over 10 minutes (whole lessons) are left out.
 
 ## 2026-12-23 — New icon

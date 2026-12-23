@@ -367,6 +367,20 @@ async function loadLog(supabase: CorpusClient) {
   return data ?? [];
 }
 
+/** Days with practice that grades no card (shadowing). */
+async function loadStudyDays(supabase: CorpusClient): Promise<string[]> {
+  const { data, error } = await supabase
+    .from("study_days")
+    .select("day")
+    .order("day", { ascending: false })
+    .limit(1000);
+  if (error) {
+    console.error("study_days unavailable:", error.message);
+    return [];
+  }
+  return (data ?? []).map((row) => row.day);
+}
+
 function dueReviews(corpus: Corpus, now: Date): ReviewRow[] {
   const at = now.getTime();
   return [...corpus.reviews.values()].filter(
@@ -382,7 +396,11 @@ export async function loadDailySession(
   supabase: CorpusClient,
   now = new Date(),
 ): Promise<DailySession> {
-  const [corpus, log] = await Promise.all([loadCorpus(supabase), loadLog(supabase)]);
+  const [corpus, log, studyDays] = await Promise.all([
+    loadCorpus(supabase),
+    loadLog(supabase),
+    loadStudyDays(supabase),
+  ]);
   const today = startOfUtcDay(now).toISOString().slice(0, 10);
   const todayRows = log.filter(
     (row) => row.reviewed_on === today && row.source !== "sort",
@@ -401,7 +419,8 @@ export async function loadDailySession(
   );
   const pools = newPools(corpus);
   const fresh = mixNew(pools, newSlotsLeft(newToday.size));
-  const days = log.map((row) => row.reviewed_on);
+  // Latest first: idleDays reads the first one.
+  const days = [...log.map((row) => row.reviewed_on), ...studyDays].sort().reverse();
 
   let solid = 0;
   let learning = 0;

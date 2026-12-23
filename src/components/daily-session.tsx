@@ -426,8 +426,10 @@ function StartScreen({
 
       {initial.untranslated > 0 ? (
         <p className="px-1 text-sm text-[var(--ink-muted)]">
-          {initial.untranslated} sentences are left out because they have no
-          translation yet.
+          {initial.untranslated === 1
+            ? "1 sentence is left out because it has"
+            : `${initial.untranslated} sentences are left out because they have`}{" "}
+          no translation yet.
         </p>
       ) : null}
       <MoreToDo />
@@ -532,6 +534,12 @@ function ProgressBar({ solid, learning, unseen }: DailySession["progress"]) {
 function MoreToDo() {
   return (
     <nav aria-label="Other practice" className="grid grid-cols-2 gap-3">
+      <Link href="/shadow" className="ui-row col-span-2">
+        <span className="text-[15px] font-semibold">Shadowing</span>
+        <span className="text-sm text-[var(--ink-muted)]">
+          Hear a native speaker, say it back
+        </span>
+      </Link>
       <Link href="/today?mode=text" className="ui-row">
         <span className="text-[15px] font-semibold">Listen and read</span>
         <span className="text-sm text-[var(--ink-muted)]">One recorded text</span>

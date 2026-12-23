@@ -1,6 +1,8 @@
 export const TEXT_AUDIO_BUCKET = "text-audio";
 export const AUDIO_MAX_BYTES = 20 * 1024 * 1024;
 export const UNMARKED_LINE_START = -1;
+/** Longer recordings (whole lessons) don't fit in a phone's memory decoded. */
+export const SHADOW_MAX_MS = 10 * 60 * 1000;
 
 const MIME_TO_EXT: Record<string, string> = {
   "audio/ogg": "ogg",

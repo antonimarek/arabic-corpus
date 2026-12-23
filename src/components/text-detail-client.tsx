@@ -24,6 +24,7 @@ import {
   textKnownLinksQueryKey,
   textQueryKey,
 } from "@/lib/text-detail";
+import { SHADOW_MAX_MS } from "@/lib/audio";
 import type { TextDetailPayload, TextShell } from "@/lib/text-detail";
 import { lineHref } from "@/lib/text-lines";
 
@@ -140,6 +141,15 @@ export function TextDetailClient({
       <FocusTargetStrip textId={text.id} focus={text.focus} />
 
       <TextAudioField textId={text.id} hasAudio={Boolean(text.audioPath)} />
+
+      {text.audioUrl && (text.audioDurationMs ?? Infinity) <= SHADOW_MAX_MS ? (
+        <Link
+          href={`/shadow/${text.id}`}
+          className="flex min-h-12 items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent-soft)] text-[15px] font-semibold text-[var(--accent)]"
+        >
+          Shadow this recording
+        </Link>
+      ) : null}
 
       {isLesson ? (
         <LessonTextDetail text={display} />

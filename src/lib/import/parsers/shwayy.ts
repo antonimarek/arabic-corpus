@@ -24,6 +24,7 @@ export const SHWAYY_SPEAKERS = [
 const SPEAKER_ALIASES: Record<string, string> = {
   "علاء الدين": "عالء الدين",
   أماني: "أماين",
+  راني: "راين",
   Amer: "Ammar",
 };
 

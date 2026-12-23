@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-23 — Shadowing
+
+- **Shadowing** (`/shadow`, linked from Today and from texts with audio). Repeat
+  after a native speaker phrase by phrase, or speak along with the whole line.
+  Three speeds, Syrian or Lebanese speakers only, text and meaning can be hidden.
+- **No stamping needed.** Line starts are found on the phone from the pauses and
+  the length of each line. Hand-made stamps are used where they exist. "Fix
+  timing" moves a start and saves it.
+- **Hear yourself.** With the microphone on, your turn is recorded and played
+  back. Takes stay in memory and are never uploaded.
+- Recordings over 10 minutes (whole lessons) are left out.
+
 ## 2026-12-23 — New icon
 
 - **App icon.** A calligraphic ع (Amiri Bold, SIL Open Font License) in a gold

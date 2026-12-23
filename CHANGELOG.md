@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-23 — New icon
+
+- **App icon.** A calligraphic ع (Amiri Bold, SIL Open Font License) in a gold
+  and cream Damascene star. iOS shows it after the home screen icon is added again.
+- **Browser tab.** A simpler version, a cream letter on a green star, that stays
+  readable at 16px.
+
 ## 2026-12-23 — Today learns from the whole corpus, and works offline
 
 **Deploy order:** apply `20261223120000_review_words_and_phrases.sql` before

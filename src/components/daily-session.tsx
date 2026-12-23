@@ -1,512 +1,629 @@
 "use client";
 
 import Link from "next/link";
-import { use, useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { use, useCallback, useEffect, useMemo, useState } from "react";
 
-import { gradeCard, moreCards } from "@/app/(app)/today/actions";
-import type { DailyCard, DailySession } from "@/lib/daily-session";
-import type { ReviewGrade } from "@/lib/review";
-import { lineHref } from "@/lib/text-lines";
+import { moreCards } from "@/app/(app)/today/actions";
+import { FocusMode } from "@/components/focus-mode";
+import { Icon } from "@/components/icons";
+import { Arabic, StudyCardView } from "@/components/study-card";
+import type { DailySession } from "@/lib/daily-session";
+import type { GradeEntry } from "@/lib/grade-outbox";
+import type { ReviewGrade, WeekDay } from "@/lib/review";
+import type { StudyCard } from "@/lib/study-cards";
+import { advance, initialSteps, itemsLeft, type StudyStep } from "@/lib/study-queue";
+import { gradeOutbox, useOutboxState } from "@/lib/use-grade-outbox";
 
-const GRADES: {
-  id: ReviewGrade;
-  label: string;
-  key: string;
-  color: string;
-}[] = [
+const GRADES: { id: ReviewGrade; label: string; key: string; color: string }[] = [
   { id: "again", label: "Again", key: "1", color: "var(--grade-again)" },
   { id: "hard", label: "Hard", key: "2", color: "var(--grade-hard)" },
   { id: "good", label: "Good", key: "3", color: "var(--accent)" },
   { id: "easy", label: "Easy", key: "4", color: "var(--grade-easy)" },
 ];
 
-/** An "Again" card comes back at the end of the session, at most this often. */
-const MAX_REQUEUE = 2;
+/** After this many days away, sorting comes before new material. */
+const LONG_BREAK_DAYS = 14;
+const SECONDS_PER_CARD = 20;
 
-type QueueCard = DailyCard & { round: number };
-type Phase = "start" | "card" | "end";
-type Stats = { graded: number; fresh: number; again: number };
+type Phase = "start" | "study" | "end";
 
 function isTyping(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el) return false;
-  return (
-    el.isContentEditable ||
-    el.tagName === "INPUT" ||
-    el.tagName === "TEXTAREA" ||
-    el.tagName === "SELECT"
-  );
+  return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
 }
 
-export function DailySessionView({
-  session,
-}: {
-  session: Promise<DailySession>;
-}) {
-  const initial = use(session);
-  const [queue, setQueue] = useState<QueueCard[]>(() =>
-    initial.cards.map((card) => ({ ...card, round: 0 })),
-  );
-  const [index, setIndex] = useState(0);
-  const [phase, setPhase] = useState<Phase>(
-    initial.cards.length > 0 ? "start" : "end",
-  );
+export function DailySessionView({ session }: { session: Promise<DailySession> }) {
+  const latest = use(session);
+  // Saving a grade can refresh the page data mid-session. Counts here add this
+  // session's cards to what was done before it, so pin the data at Start.
+  const [pinned, setPinned] = useState<DailySession | null>(null);
+  const initial = pinned ?? latest;
+  const [phase, setPhase] = useState<Phase>("start");
+  const [steps, setSteps] = useState<StudyStep[] | null>(null);
+  const [seen, setSeen] = useState<Map<string, StudyCard>>(() => new Map());
+  const [missed, setMissed] = useState<Map<string, StudyCard>>(() => new Map());
+  const [graded, setGraded] = useState<Set<string>>(() => new Set());
   const [revealed, setRevealed] = useState(false);
-  const [stats, setStats] = useState<Stats>({ graded: 0, fresh: 0, again: 0 });
-  const [failed, setFailed] = useState<
-    { card: QueueCard; grade: ReviewGrade }[]
-  >([]);
+  const [built, setBuilt] = useState<boolean | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [moreEmpty, setMoreEmpty] = useState(false);
-  // Saves for the same card run in order (a requeued new card must be
-  // enrolled before its second grade lands).
-  const chains = useRef(new Map<string, Promise<unknown>>());
-  const reviewIds = useRef(new Map<string, string>());
+  const [moreNote, setMoreNote] = useState<string | null>(null);
 
-  const card = phase === "card" ? queue[index] : undefined;
-  const left = Math.max(0, queue.length - index);
-
-  const save = useCallback((target: QueueCard, grade: ReviewGrade) => {
-    const prev = chains.current.get(target.key) ?? Promise.resolve();
-    const next = prev.then(async () => {
-      try {
-        const result = await gradeCard({
-          reviewId: reviewIds.current.get(target.key) ?? target.reviewId,
-          exampleId: target.exampleId,
-          grade,
-        });
-        if (result.error) throw new Error(result.error);
-        if (result.reviewId) reviewIds.current.set(target.key, result.reviewId);
-      } catch {
-        setFailed((current) => [...current, { card: target, grade }]);
-      }
-    });
-    chains.current.set(target.key, next);
+  const router = useRouter();
+  useEffect(() => {
+    // Coming back to a cached copy of this page after studying: get fresh counts.
+    const open = gradeOutbox().withoutDone(initial.cards, initial.loadedAt);
+    if (open.length < initial.cards.length && navigator.onLine) router.refresh();
+    // Only on arrival. During a session the queue below is the truth.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const grade = useCallback(
-    (value: ReviewGrade) => {
-      if (!card) return;
-      save(card, value);
-      setStats((s) => ({
-        graded: card.round === 0 ? s.graded + 1 : s.graded,
-        fresh: card.round === 0 && card.kind === "new" ? s.fresh + 1 : s.fresh,
-        again: value === "again" ? s.again + 1 : s.again,
-      }));
-      if (value === "again" && card.round < MAX_REQUEUE) {
-        setQueue((q) => [...q, { ...card, round: card.round + 1 }]);
-      }
-      setRevealed(false);
-      if (
-        index + 1 >= queue.length &&
-        !(value === "again" && card.round < MAX_REQUEUE)
-      ) {
-        setPhase("end");
-      }
-      setIndex((i) => i + 1);
-    },
-    [card, index, queue.length, save],
-  );
+  const current = phase === "study" ? steps?.[0] : undefined;
 
-  const retryFailed = () => {
-    const rows = failed;
-    setFailed([]);
-    for (const row of rows) save(row.card, row.grade);
-  };
+  const start = useCallback(() => {
+    // The page may be an offline copy, so drop what was finished since.
+    const queue =
+      steps ??
+      initialSteps(gradeOutbox().withoutDone(initial.cards, initial.loadedAt));
+    setPinned(initial);
+    setSteps(queue);
+    setPhase(queue.length > 0 ? "study" : "end");
+  }, [initial, steps]);
+
+  const finishStep = useCallback(
+    (result: "met" | ReviewGrade | "known") => {
+      const step = steps?.[0];
+      if (!step) return;
+      const { card } = step;
+      setSeen((map) => new Map(map).set(card.key, card));
+      const rest =
+        result === "known"
+          ? steps.slice(1)
+          : advance(steps, result);
+      if (result !== "met") {
+        gradeOutbox().add({
+          id: crypto.randomUUID(),
+          type: card.type,
+          itemId: card.itemId,
+          grade: result satisfies GradeEntry["grade"],
+          at: new Date().toISOString(),
+        });
+        if (!rest.some((s) => s.card.key === card.key)) {
+          gradeOutbox().markDone(card.key);
+        }
+        setGraded((set) => new Set(set).add(card.key));
+        if (result === "again") {
+          setMissed((map) => new Map(map).set(card.key, card));
+        }
+      }
+      setSteps(rest);
+      setRevealed(false);
+      setBuilt(null);
+      window.scrollTo(0, 0);
+      if (rest.length === 0) setPhase("end");
+    },
+    [steps],
+  );
 
   const loadMore = async () => {
     setLoadingMore(true);
-    setMoreEmpty(false);
-    const result = await moreCards({
-      exampleIds: queue.map((c) => c.exampleId),
-      reviewIds: [
-        ...queue
-          .map((c) => c.reviewId)
-          .filter((id): id is string => Boolean(id)),
-        ...reviewIds.current.values(),
-      ],
-    }).catch(() => ({ error: "Failed.", cards: undefined }));
+    setMoreNote(null);
+    const keys = new Set([...initial.cards.map((c) => c.key), ...seen.keys()]);
+    const result = await moreCards([...keys]).catch(() => ({
+      error: "offline",
+      cards: undefined,
+    }));
     setLoadingMore(false);
-    const fresh = result.cards ?? [];
-    if (fresh.length === 0) {
-      setMoreEmpty(true);
+    if (result.error) {
+      setMoreNote("Couldn't load more. Check your connection and try again.");
       return;
     }
-    setQueue((q) => [...q, ...fresh.map((c) => ({ ...c, round: 0 }))]);
-    setIndex(queue.length);
-    setRevealed(false);
-    setPhase("card");
+    const cards = result.cards ?? [];
+    if (cards.length === 0) {
+      setMoreNote("Nothing else to add right now.");
+      return;
+    }
+    setSteps(initialSteps(cards));
+    setPhase("study");
   };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isTyping(event.target)) return;
-      if (phase === "start" && event.key === "Enter") {
+      if (isTyping(event.target) || !current) return;
+      const go = event.key === " " || event.key === "Enter";
+      if (current.phase === "meet") {
+        if (!go) return;
         event.preventDefault();
-        setPhase("card");
-        return;
-      }
-      if (phase !== "card") return;
-      if (!revealed && (event.key === " " || event.key === "Enter")) {
+        finishStep("met");
+      } else if (!revealed) {
+        // The ordering exercise uses its own buttons.
+        if (!go || current.card.mode === "build") return;
         event.preventDefault();
         setRevealed(true);
-        return;
-      }
-      if (revealed) {
+      } else {
         const hit = GRADES.find((g) => g.key === event.key);
-        if (hit) {
-          event.preventDefault();
-          grade(hit.id);
-        }
+        if (!hit) return;
+        event.preventDefault();
+        finishStep(hit.id);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [phase, revealed, grade]);
+  }, [current, finishStep, revealed]);
 
-  if (phase === "start") {
+  if (phase === "study" && current) {
+    const left = itemsLeft(steps ?? []);
     return (
-      <StartScreen
-        left={queue.length}
-        streak={initial.streak}
-        onStart={() => setPhase("card")}
-      />
+      <div className="flex min-h-[calc(100dvh-env(safe-area-inset-top)-2.5rem)] flex-col gap-4 pb-36">
+        <FocusMode />
+        <h1 className="sr-only">Today</h1>
+        <SessionBar
+          left={left}
+          total={left + graded.size}
+          onClose={() => setPhase("start")}
+        />
+        <StudyCardView
+          key={current.id}
+          step={current}
+          revealed={revealed}
+          onReveal={(correct) => {
+            setBuilt(correct ?? null);
+            setRevealed(true);
+          }}
+        />
+        <ActionBar>
+          {current.phase === "meet" ? (
+            <div className="grid grid-cols-[auto_1fr] gap-2">
+              <button
+                type="button"
+                onClick={() => finishStep("known")}
+                className="min-h-14 rounded-[var(--radius-md)] px-4 text-[15px] font-medium text-[var(--ink-muted)] active:bg-[var(--surface-hover)]"
+              >
+                I know this
+              </button>
+              <MainButton onClick={() => finishStep("met")}>Got it</MainButton>
+            </div>
+          ) : revealed ? (
+            <>
+              {built != null ? (
+                <p
+                  role="status"
+                  className={`pb-2 text-center text-sm font-semibold ${built ? "text-[var(--grade-easy)]" : "text-[var(--grade-again)]"}`}
+                >
+                  {built ? "Correct order" : "Not quite"}
+                </p>
+              ) : null}
+              <GradeButtons
+                // Intervals were computed before the session: only the first
+                // answer still matches them.
+                next={current.round === 0 ? current.card.next : null}
+                suggested={built === false ? "again" : "good"}
+                onGrade={finishStep}
+              />
+            </>
+          ) : current.card.mode === "build" ? (
+            <button
+              type="button"
+              onClick={() => {
+                setBuilt(false);
+                setRevealed(true);
+              }}
+              className="min-h-14 w-full rounded-[var(--radius-md)] text-[15px] font-medium text-[var(--ink-muted)] active:bg-[var(--surface-hover)]"
+            >
+              Show the answer
+            </button>
+          ) : (
+            <MainButton onClick={() => setRevealed(true)}>Show answer</MainButton>
+          )}
+        </ActionBar>
+      </div>
     );
   }
 
-  if (phase === "end" || !card) {
-    const activeBefore = initial.doneToday > 0;
-    const streak =
-      activeBefore || stats.graded === 0 ? initial.streak : initial.streak + 1;
+  if (phase === "end") {
     return (
       <EndScreen
-        stats={stats}
-        streak={streak}
-        doneBefore={initial.doneToday}
+        initial={initial}
+        done={graded.size}
+        missed={[...missed.values()]}
         onMore={loadMore}
         loadingMore={loadingMore}
-        moreEmpty={moreEmpty}
-        failed={<FailedSaves count={failed.length} onRetry={retryFailed} />}
+        moreNote={moreNote}
       />
     );
   }
 
   return (
-    <div className="flex flex-col gap-5 pb-28 md:pb-0">
-      <h1 className="sr-only">Today</h1>
-      <div className="flex items-center gap-3">
+    <StartScreen
+      initial={initial}
+      remaining={steps}
+      studiedNow={graded.size}
+      onStart={start}
+    />
+  );
+}
+
+function SessionBar({
+  left,
+  total,
+  onClose,
+}: {
+  left: number;
+  total: number;
+  onClose: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-3">
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Pause session"
+        className="-ml-2.5 flex size-11 items-center justify-center rounded-full text-[var(--ink-muted)] active:bg-[var(--surface-hover)]"
+      >
+        <Icon name="close" />
+      </button>
+      <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--line)]" aria-hidden="true">
         <div
-          className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--line)]"
-          aria-hidden="true"
-        >
-          <div
-            className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-300 ease-out"
-            style={{
-              width: `${queue.length ? (index / queue.length) * 100 : 0}%`,
-            }}
-          />
-        </div>
-        <p
-          className="shrink-0 text-sm font-medium tabular-nums text-[var(--ink-muted)]"
-          aria-live="polite"
-        >
-          today: <span className="text-[var(--ink)]">{left}</span> left
-        </p>
+          className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-300 ease-out"
+          style={{ width: `${total ? ((total - left) / total) * 100 : 0}%` }}
+        />
       </div>
-      <CardView
-        key={`${card.key}:${card.round}`}
-        card={card}
-        revealed={revealed}
-      />
-      <FailedSaves count={failed.length} onRetry={retryFailed} />
-      <div className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-30 border-t border-[var(--line)] bg-[color-mix(in_srgb,var(--background)_88%,transparent)] px-4 py-3 backdrop-blur-md md:static md:border-0 md:bg-transparent md:p-0">
-        {revealed ? (
-          <div
-            className="mx-auto grid max-w-2xl grid-cols-4 gap-2"
-            role="group"
-            aria-label="Grade"
-          >
-            {GRADES.map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => grade(g.id)}
-                style={{ "--g": g.color } as React.CSSProperties}
-                className={`flex min-h-14 flex-col items-center justify-center rounded-[var(--radius-md)] border text-[15px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--g)] active:scale-[0.98] ${
-                  g.id === "good"
-                    ? "border-transparent bg-[var(--g)] text-[var(--on-accent)] shadow-[var(--shadow-soft)] hover:bg-[var(--accent-strong)]"
-                    : "border-[color-mix(in_srgb,var(--g)_30%,var(--line))] bg-[color-mix(in_srgb,var(--g)_7%,var(--surface-raised))] text-[var(--g)] hover:bg-[color-mix(in_srgb,var(--g)_14%,var(--surface-raised))]"
-                }`}
-              >
-                {g.label}
-                <span className="hidden text-[11px] font-normal opacity-70 md:block">
-                  {g.key}
-                </span>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setRevealed(true)}
-            className="mx-auto block min-h-14 w-full max-w-2xl rounded-[var(--radius-md)] bg-[var(--ink)] text-[15px] font-semibold text-[var(--surface)] shadow-[var(--shadow-soft)] transition-colors hover:bg-[color-mix(in_srgb,var(--ink)_85%,var(--accent))] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-          >
-            Reveal
-            <span className="ml-2 hidden text-xs font-normal opacity-75 md:inline">
-              space
-            </span>
-          </button>
-        )}
-      </div>
+      <p className="text-sm font-medium tabular-nums text-[var(--ink-muted)]" aria-live="polite">
+        {left} left
+      </p>
     </div>
   );
 }
 
-function CardView({ card, revealed }: { card: QueueCard; revealed: boolean }) {
-  const audioRef = useRef<HTMLAudioElement>(null);
-  const play = () => {
-    const el = audioRef.current;
-    if (!el) return;
-    const end = card.endMs != null ? card.endMs / 1000 : null;
-    el.currentTime = (card.startMs ?? 0) / 1000;
-    void el.play();
-    if (end == null) return;
-    const onTime = () => {
-      if (el.currentTime >= end) {
-        el.pause();
-        el.removeEventListener("timeupdate", onTime);
-      }
-    };
-    el.addEventListener("timeupdate", onTime);
-  };
-
+export function ActionBar({ children }: { children: React.ReactNode }) {
   return (
-    <article className="relative flex flex-col gap-6 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface-raised)] px-5 py-7 shadow-[var(--shadow-soft)] sm:px-10 sm:py-10">
-      <div className="flex items-center justify-between gap-3">
-        <span
-          className={`rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] ${
-            card.kind === "new"
-              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-              : card.round > 0
-                ? "bg-[color-mix(in_srgb,var(--grade-again)_10%,transparent)] text-[var(--grade-again)]"
-                : "bg-[var(--surface-hover)] text-[var(--ink-muted)]"
+    <div className="fixed inset-x-0 bottom-0 z-30 bg-[linear-gradient(to_top,var(--background)_75%,transparent)] px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-8">
+      <div className="mx-auto max-w-2xl">{children}</div>
+    </div>
+  );
+}
+
+function MainButton({
+  onClick,
+  children,
+}: {
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="min-h-14 w-full rounded-[var(--radius-md)] bg-[var(--accent)] text-base font-semibold text-[var(--on-accent)] active:scale-[0.99] active:bg-[var(--accent-strong)]"
+    >
+      {children}
+    </button>
+  );
+}
+
+function GradeButtons({
+  next,
+  suggested,
+  onGrade,
+}: {
+  next: Record<ReviewGrade, string> | null;
+  suggested: ReviewGrade;
+  onGrade: (grade: ReviewGrade) => void;
+}) {
+  return (
+    <div className="grid grid-cols-4 gap-2" role="group" aria-label="How well did you know it?">
+      {GRADES.map((g) => (
+        <button
+          key={g.id}
+          type="button"
+          onClick={() => onGrade(g.id)}
+          style={{ "--g": g.color } as React.CSSProperties}
+          className={`flex min-h-16 flex-col items-center justify-center rounded-[var(--radius-md)] text-[15px] font-semibold active:scale-95 ${
+            g.id === suggested
+              ? "bg-[var(--g)] text-[var(--on-accent)]"
+              : "bg-[color-mix(in_srgb,var(--g)_12%,var(--surface-raised))] text-[var(--g)]"
           }`}
         >
-          {card.kind === "new" ? "New" : card.round > 0 ? "Again" : "Review"}
-        </span>
-        {card.audioUrl ? (
-          <>
-            <audio ref={audioRef} src={card.audioUrl} preload="metadata" />
-            <button
-              type="button"
-              onClick={play}
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface)] px-4 text-sm font-medium text-[var(--ink)] transition-colors hover:border-[color-mix(in_srgb,var(--accent)_40%,var(--line))] hover:text-[var(--accent)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-            >
-              <span aria-hidden="true">▶</span> Listen
-            </button>
-          </>
-        ) : null}
-      </div>
-      <p
-        lang="ar"
-        dir="rtl"
-        className="font-arabic py-4 text-center text-[2.125rem] leading-[1.9] text-balance break-words text-[var(--ink)] sm:py-8 sm:text-[2.75rem]"
-      >
-        {card.arabic}
-      </p>
-      {revealed ? (
-        <div className="flex flex-col gap-5 border-t border-dashed border-[var(--line)] pt-6 motion-safe:animate-[reveal_200ms_ease-out]">
-          {card.translation ? (
-            <p className="text-center text-[17px] leading-relaxed text-[var(--ink)]">
-              {card.translation}
-            </p>
-          ) : (
-            <p className="text-center text-sm text-[var(--ink-muted)]">
-              No translation yet.
-            </p>
-          )}
-          {card.contextBefore || card.contextAfter ? (
-            <div
-              lang="ar"
-              dir="rtl"
-              className="font-arabic flex flex-col gap-1 rounded-[var(--radius-md)] bg-[var(--surface)] px-4 py-3 text-lg leading-[1.9] text-[var(--ink-muted)]"
-            >
-              {card.contextBefore ? <p>{card.contextBefore}</p> : null}
-              <p className="font-semibold text-[var(--accent)]">{card.arabic}</p>
-              {card.contextAfter ? <p>{card.contextAfter}</p> : null}
-            </div>
+          {g.label}
+          {next ? (
+            <span className="text-xs font-normal tabular-nums">{next[g.id]}</span>
           ) : null}
-          {card.textId && card.textTitle ? (
-            <Link
-              href={
-                card.sourceLine != null
-                  ? lineHref(card.textId, card.sourceLine)
-                  : `/texts/${card.textId}`
-              }
-              className="self-center text-sm text-[var(--accent)] hover:underline"
-            >
-              From {card.textTitle}
-            </Link>
-          ) : null}
-        </div>
-      ) : null}
-    </article>
+        </button>
+      ))}
+    </div>
   );
 }
 
 function StartScreen({
-  left,
-  streak,
+  initial,
+  remaining,
+  studiedNow,
   onStart,
 }: {
-  left: number;
-  streak: number;
+  initial: DailySession;
+  remaining: StudyStep[] | null;
+  studiedNow: number;
   onStart: () => void;
 }) {
+  const { due, fresh } = useMemo(() => {
+    const cards = remaining
+      ? [...new Map(remaining.map((s) => [s.card.key, s.card])).values()]
+      : initial.cards;
+    const newCount = cards.filter((c) => c.kind === "new").length;
+    return { due: cards.length - newCount, fresh: newCount };
+  }, [initial.cards, remaining]);
+  const total = due + fresh;
+  const paused = remaining != null && studiedNow > 0;
+  const longBreak =
+    !paused && (initial.idleDays == null || initial.idleDays >= LONG_BREAK_DAYS);
+  // New items take two looks: meeting them, then answering.
+  const minutes = Math.max(1, Math.round(((due + fresh * 2) * SECONDS_PER_CARD) / 60));
+  const canSort = initial.sortable > 0;
+
   return (
-    <div className="flex flex-col items-center gap-7 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface-raised)] px-6 py-12 text-center shadow-[var(--shadow-soft)]">
+    <div className="flex flex-col gap-4">
       <h1 className="sr-only">Today</h1>
-      <span
-        lang="ar"
-        dir="rtl"
-        aria-hidden="true"
-        className="font-arabic text-2xl text-[var(--accent)]"
-      >
-        يلّا
-      </span>
-      <div className="flex flex-col items-center gap-1">
-        <p className="text-6xl font-semibold tabular-nums tracking-tight text-[var(--ink)]">
-          {left}
+      <section className="hero flex flex-col items-center gap-6 rounded-[1.75rem] px-6 pb-6 pt-10 text-center">
+        <div className="flex flex-col gap-1">
+          <Arabic className="text-5xl leading-[1.5]">
+            {longBreak ? "أهلا وسهلا" : total > 0 ? "يلّا نبلّش" : "برافو عليك"}
+          </Arabic>
+          <p className="text-[15px] opacity-85">
+            {longBreak
+              ? "Welcome back. Start small."
+              : total > 0
+                ? "Let's get started."
+                : "Well done, nothing left for today."}
+          </p>
+        </div>
+        {total > 0 ? (
+          <>
+            <p className="text-[15px]">
+              {[due > 0 ? `${due} to review` : null, fresh > 0 ? `${fresh} new` : null]
+                .filter(Boolean)
+                .join(", ")}
+              <span className="opacity-75"> · about {minutes} min</span>
+            </p>
+            <button
+              type="button"
+              onClick={onStart}
+              className="hero-button min-h-14 w-full rounded-[var(--radius-md)] text-lg font-semibold active:scale-[0.99]"
+            >
+              {paused ? "Continue" : "Start"}
+            </button>
+          </>
+        ) : null}
+      </section>
+
+      {canSort ? (
+        <Link
+          href="/today/sort"
+          className="ui-row !flex-row items-center justify-between gap-4"
+        >
+          <span className="flex flex-col gap-0.5">
+            <span className="text-base font-semibold text-[var(--ink)]">
+              Sort what you still know
+            </span>
+            <span className="text-sm text-[var(--ink-muted)]">
+              {initial.sortable} words and phrases, one tap each. Known ones skip
+              the queue.
+            </span>
+          </span>
+          <Icon name="chevron" className="size-5 shrink-0 text-[var(--ink-muted)]" />
+        </Link>
+      ) : null}
+
+      <section className="ui-panel flex flex-col gap-5 p-4">
+        <WeekStrip
+          week={initial.week}
+          today={initial.doneToday + studiedNow}
+          streak={initial.streak}
+        />
+        <ProgressBar {...initial.progress} />
+      </section>
+
+      {initial.untranslated > 0 ? (
+        <p className="px-1 text-sm text-[var(--ink-muted)]">
+          {initial.untranslated} sentences are left out because they have no
+          translation yet.
         </p>
-        <p className="text-[15px] text-[var(--ink-muted)]">
-          today: {left} left
-        </p>
-      </div>
-      <button
-        type="button"
-        autoFocus
-        onClick={onStart}
-        className="min-h-14 w-full max-w-xs rounded-[var(--radius-md)] bg-[var(--accent)] text-lg font-semibold text-[var(--on-accent)] shadow-[var(--shadow-soft)] transition-colors hover:bg-[var(--accent-strong)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-      >
-        Start
-      </button>
-      {streak > 0 ? <StreakBadge streak={streak} /> : null}
+      ) : null}
+      <MoreToDo />
     </div>
+  );
+}
+
+const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+function WeekStrip({
+  week,
+  today,
+  streak,
+}: {
+  week: WeekDay[];
+  today: number;
+  streak: number;
+}) {
+  const counts = week.map((day, i) =>
+    i === week.length - 1 ? Math.max(day.count, today) : day.count,
+  );
+  const active = counts.filter((count) => count > 0).length;
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="flex items-baseline justify-between text-sm text-[var(--ink-muted)]">
+        <span className="font-medium text-[var(--ink)]">
+          {active === 0 ? "No study days this week yet" : `${active} of the last 7 days`}
+        </span>
+        {streak > 1 ? <span>{streak} in a row</span> : null}
+      </p>
+      <ol className="grid grid-cols-7 gap-1">
+        {week.map(({ day }, i) => {
+          const on = counts[i]! > 0;
+          const isToday = i === week.length - 1;
+          return (
+            <li key={day} className="flex flex-col items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+              <span
+                className={`flex size-9 items-center justify-center rounded-full ${
+                  on
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : isToday
+                      ? "border-2 border-dashed border-[var(--accent)]"
+                      : "bg-[var(--surface-hover)]"
+                }`}
+              >
+                {on ? <Icon name="check" className="size-4" /> : null}
+                <span className="sr-only">{on ? "studied" : "not studied"}</span>
+              </span>
+              <span className={isToday ? "font-semibold text-[var(--ink)]" : ""}>
+                {WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()]}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+function ProgressBar({ solid, learning, unseen }: DailySession["progress"]) {
+  const total = solid + learning + unseen;
+  if (total === 0) return null;
+  const parts = [
+    { label: "solid", count: solid, color: "var(--accent)" },
+    {
+      label: "learning",
+      count: learning,
+      color: "color-mix(in srgb, var(--accent) 45%, var(--surface-raised))",
+    },
+    { label: "not started", count: unseen, color: "var(--line)" },
+  ];
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="flex h-2.5 gap-0.5 overflow-hidden rounded-full" aria-hidden="true">
+        {parts
+          .filter((part) => part.count > 0)
+          .map((part) => (
+            <span
+              key={part.label}
+              className="min-w-1.5"
+              style={{ flexGrow: part.count, background: part.color }}
+            />
+          ))}
+      </div>
+      <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--ink-muted)]">
+        {parts.map((part) => (
+          <li key={part.label} className="flex items-center gap-1.5">
+            <span
+              className="size-2.5 rounded-full"
+              style={{ background: part.color }}
+              aria-hidden="true"
+            />
+            <span className="font-medium tabular-nums text-[var(--ink)]">{part.count}</span>
+            {part.label}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function MoreToDo() {
+  return (
+    <nav aria-label="Other practice" className="grid grid-cols-2 gap-3">
+      <Link href="/today?mode=text" className="ui-row">
+        <span className="text-[15px] font-semibold">Listen and read</span>
+        <span className="text-sm text-[var(--ink-muted)]">One recorded text</span>
+      </Link>
+      <Link href="/today?mode=fluency" className="ui-row">
+        <span className="text-[15px] font-semibold">Replay</span>
+        <span className="text-sm text-[var(--ink-muted)]">A text you finished</span>
+      </Link>
+    </nav>
   );
 }
 
 function EndScreen({
-  stats,
-  streak,
-  doneBefore,
+  initial,
+  done,
+  missed,
   onMore,
   loadingMore,
-  moreEmpty,
-  failed,
+  moreNote,
 }: {
-  stats: Stats;
-  streak: number;
-  doneBefore: number;
+  initial: DailySession;
+  done: number;
+  missed: StudyCard[];
   onMore: () => void;
   loadingMore: boolean;
-  moreEmpty: boolean;
-  failed: React.ReactNode;
+  moreNote: string | null;
 }) {
-  const total = stats.graded + doneBefore;
+  const total = initial.doneToday + done;
+  const streak =
+    initial.week.at(-1)?.count || done === 0 ? initial.streak : initial.streak + 1;
   return (
-    <div className="flex flex-col gap-8 py-6">
-      <section className="flex flex-col items-center gap-3 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface-raised)] px-6 py-10 text-center shadow-[var(--shadow-soft)]">
-        <span
-          aria-hidden="true"
-          className="flex size-14 items-center justify-center rounded-full bg-[var(--accent-soft)] text-2xl text-[var(--accent)]"
-        >
-          ✓
-        </span>
-        <h1 className="text-2xl font-semibold tracking-tight text-[var(--ink)]">
-          {total > 0 ? "Done for today" : "Nothing due today"}
+    <div className="flex flex-col gap-4">
+      <section className="hero flex flex-col items-center gap-2 rounded-[1.75rem] px-6 py-10 text-center">
+        <Arabic className="text-5xl leading-[1.5]">برافو عليك</Arabic>
+        <h1 className="text-lg font-semibold">
+          {total > 0 ? `Done for today: ${total} ${total === 1 ? "card" : "cards"}` : "Nothing due today"}
         </h1>
-        {total > 0 ? (
-          <p className="text-[15px] text-[var(--ink-muted)]">
-            {total === 1 ? "1 card" : `${total} cards`}
-            {stats.fresh > 0 ? ` · ${stats.fresh} new` : ""}
-          </p>
-        ) : null}
-        {streak > 0 ? <StreakBadge streak={streak} /> : null}
-        {failed}
       </section>
-
-      <div className="flex flex-col items-center gap-2">
-        <button
-          type="button"
-          onClick={onMore}
-          disabled={loadingMore}
-          className="min-h-12 rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,var(--line))] bg-[var(--surface-raised)] px-6 text-[15px] font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-        >
-          {loadingMore ? "Loading…" : "+5 more"}
-        </button>
-        {moreEmpty ? (
-          <p className="text-sm text-[var(--ink-muted)]">
-            Nothing else to add right now.
-          </p>
-        ) : null}
-      </div>
-
-      <section className="flex flex-col gap-2">
-        <h2 className="px-1 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-          If you want more
-        </h2>
-        <Link
-          href="/today?mode=text"
-          className="ui-row min-h-14 !flex-row items-center justify-between text-[15px] font-medium text-[var(--ink)]"
-        >
-          Listen and read a text
-          <span aria-hidden="true" className="text-[var(--ink-muted)]">→</span>
-        </Link>
-        <Link
-          href="/today?mode=fluency"
-          className="ui-row min-h-14 !flex-row items-center justify-between text-[15px] font-medium text-[var(--ink)]"
-        >
-          Fluency replay
-          <span aria-hidden="true" className="text-[var(--ink-muted)]">→</span>
-        </Link>
+      <section className="ui-panel p-4">
+        <WeekStrip week={initial.week} today={total} streak={streak} />
       </section>
+      {missed.length > 0 ? (
+        <section className="ui-panel flex flex-col gap-1 p-4">
+          <h2 className="text-sm font-medium text-[var(--ink)]">Tricky today</h2>
+          <ul className="divide-y divide-[var(--line)]">
+            {missed.map((card) => (
+              <li key={card.key} className="flex items-center justify-between gap-4 py-2.5">
+                <span className="text-sm text-[var(--ink-muted)]">{card.meaning}</span>
+                <span lang="ar" dir="rtl" className="font-arabic text-xl">
+                  {card.arabic}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      <button
+        type="button"
+        onClick={onMore}
+        disabled={loadingMore}
+        className="min-h-14 rounded-[var(--radius-md)] bg-[var(--accent-soft)] text-base font-semibold text-[var(--accent)] active:scale-[0.99] disabled:opacity-60"
+      >
+        {loadingMore ? "Loading…" : "5 more"}
+      </button>
+      {moreNote ? (
+        <p role="status" className="text-center text-sm text-[var(--ink-muted)]">
+          {moreNote}
+        </p>
+      ) : null}
+      <MoreToDo />
     </div>
   );
 }
 
-function StreakBadge({ streak }: { streak: number }) {
+/** Shown in the shell while grades wait to be sent. */
+export function OutboxNotice() {
+  const { pending, problem } = useOutboxState();
+  if (!problem || pending === 0) return null;
   return (
-    <p className="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--grade-hard)_12%,transparent)] px-3 py-1 text-sm font-medium text-[var(--grade-hard)]">
-      <span aria-hidden="true">🔥</span>
-      {streak === 1 ? "1 day" : `${streak} days`} in a row
-    </p>
-  );
-}
-
-function FailedSaves({
-  count,
-  onRetry,
-}: {
-  count: number;
-  onRetry: () => void;
-}) {
-  if (count === 0) return null;
-  return (
-    <p className="text-sm text-[var(--danger)]" role="alert">
-      {count === 1 ? "1 grade" : `${count} grades`} didn&apos;t save.{" "}
-      <button type="button" onClick={onRetry} className="underline">
-        Retry
-      </button>
+    <p role="status" className="mb-4 rounded-[var(--radius-md)] bg-[var(--surface-hover)] px-4 py-3 text-sm text-[var(--ink-muted)]">
+      {pending === 1 ? "1 answer is" : `${pending} answers are`} saved on this phone
+      and will be sent when you&apos;re back online.
     </p>
   );
 }
 
 export function DailySessionSkeleton() {
   return (
-    <div className="flex flex-col items-center gap-6 rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--surface-raised)] py-16" aria-busy="true">
-      <div className="h-4 w-28 motion-safe:animate-pulse rounded bg-[var(--line)]" />
-      <div className="h-14 w-full max-w-xs motion-safe:animate-pulse rounded-[var(--radius-sm)] bg-[var(--line)] opacity-60" />
+    <div className="flex flex-col gap-4" aria-busy="true">
+      <div className="h-72 rounded-[1.75rem] bg-[var(--line)] opacity-60 motion-safe:animate-pulse" />
+      <div className="h-20 rounded-[var(--radius-md)] bg-[var(--line)] opacity-50 motion-safe:animate-pulse" />
+      <div className="h-40 rounded-[var(--radius-md)] bg-[var(--line)] opacity-40 motion-safe:animate-pulse" />
     </div>
   );
 }

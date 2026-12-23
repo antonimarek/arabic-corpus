@@ -657,7 +657,9 @@ export type Database = {
         Row: {
           id: string;
           owner_id: string;
-          example_id: string;
+          example_id: string | null;
+          vocabulary_id: string | null;
+          structure_id: string | null;
           due: string;
           stability: number;
           difficulty: number;
@@ -673,7 +675,9 @@ export type Database = {
         Insert: {
           id?: string;
           owner_id: string;
-          example_id: string;
+          example_id?: string | null;
+          vocabulary_id?: string | null;
+          structure_id?: string | null;
           due?: string;
           stability?: number;
           difficulty?: number;
@@ -689,7 +693,9 @@ export type Database = {
         Update: {
           id?: string;
           owner_id?: string;
-          example_id?: string;
+          example_id?: string | null;
+          vocabulary_id?: string | null;
+          structure_id?: string | null;
           due?: string;
           stability?: number;
           difficulty?: number;
@@ -710,6 +716,20 @@ export type Database = {
             referencedRelation: "examples";
             referencedColumns: ["id"];
           },
+          {
+            foreignKeyName: "review_items_vocabulary_id_fkey";
+            columns: ["vocabulary_id"];
+            isOneToOne: false;
+            referencedRelation: "vocabulary";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "review_items_structure_id_fkey";
+            columns: ["structure_id"];
+            isOneToOne: false;
+            referencedRelation: "structures";
+            referencedColumns: ["id"];
+          },
         ];
       };
       review_log: {
@@ -719,6 +739,7 @@ export type Database = {
           review_item_id: string;
           grade: string;
           was_new: boolean;
+          source: string;
           reviewed_at: string;
           reviewed_on: string;
         };
@@ -728,6 +749,7 @@ export type Database = {
           review_item_id: string;
           grade: string;
           was_new?: boolean;
+          source?: string;
           reviewed_at?: string;
           reviewed_on?: string;
         };
@@ -737,6 +759,7 @@ export type Database = {
           review_item_id?: string;
           grade?: string;
           was_new?: boolean;
+          source?: string;
           reviewed_at?: string;
           reviewed_on?: string;
         };

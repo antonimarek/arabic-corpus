@@ -6,6 +6,9 @@ import { useEffect, useRef, useState } from "react";
 
 import { signOut } from "@/app/login/actions";
 import { BottomNav } from "@/components/bottom-nav";
+import { OutboxNotice } from "@/components/daily-session";
+import { useServiceWorker } from "@/lib/use-service-worker";
+import { useOutboxFlush } from "@/lib/use-grade-outbox";
 import { ADD_ITEMS, hideBottomNav, MAIN_NAV } from "@/lib/app-nav";
 import type { BuildInfo } from "@/lib/build-info";
 
@@ -16,6 +19,8 @@ type AppShellProps = {
 
 export function AppShell({ children, buildInfo }: AppShellProps) {
   const pathname = usePathname();
+  useOutboxFlush();
+  useServiceWorker();
   const [addOpen, setAddOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const addRef = useRef<HTMLDivElement>(null);
@@ -43,11 +48,11 @@ export function AppShell({ children, buildInfo }: AppShellProps) {
 
   return (
     <div
-      className={`mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pt-5 sm:px-6 sm:pt-8 ${
+      className={`mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pt-[calc(env(safe-area-inset-top)+1.25rem)] sm:px-6 sm:pt-8 ${
         showBottom ? "pb-24 md:pb-10" : "pb-10"
       }`}
     >
-      <header className="mb-6 flex items-start justify-between gap-4 sm:mb-8">
+      <header className="app-chrome mb-6 flex items-start justify-between gap-4 sm:mb-8">
         <div className="min-w-0">
           <Link href="/" className="block">
             <span
@@ -141,7 +146,7 @@ export function AppShell({ children, buildInfo }: AppShellProps) {
       </header>
 
       <nav
-        className="mb-8 hidden gap-1 overflow-x-auto rounded-full border border-[var(--line)] bg-[var(--surface)] p-1 md:flex"
+        className="app-chrome mb-8 hidden gap-1 overflow-x-auto rounded-full border border-[var(--line)] bg-[var(--surface)] p-1 md:flex"
         aria-label="Main"
       >
         {MAIN_NAV.map((item) => {
@@ -165,9 +170,12 @@ export function AppShell({ children, buildInfo }: AppShellProps) {
         })}
       </nav>
 
-      <div className="flex-1">{children}</div>
+      <div className="flex-1">
+        <OutboxNotice />
+        {children}
+      </div>
 
-      <footer className="mt-10 border-t border-[var(--line)] pt-4">
+      <footer className="app-chrome mt-10 border-t border-[var(--line)] pt-4">
         <p className="text-[11px] tracking-wide text-[var(--ink-muted)]">
           Build {buildInfo.label}
         </p>

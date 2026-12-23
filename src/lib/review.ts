@@ -1,4 +1,11 @@
-import { createEmptyCard, fsrs, Rating, type Card, type Grade } from "ts-fsrs";
+import {
+  createEmptyCard,
+  fsrs,
+  Rating,
+  State,
+  type Card,
+  type Grade,
+} from "ts-fsrs";
 
 export const DAILY_NEW_CAP = 5;
 
@@ -89,6 +96,77 @@ export function gradeStoredCard(
 ): StoredCard {
   const result = scheduler.next(toCard(stored), now, GRADE[grade]);
   return toStored(result.card);
+}
+
+/** Next interval for each grade, as short button labels. */
+export function previewIntervals(
+  stored: StoredCard,
+  now = new Date(),
+): Record<ReviewGrade, string> {
+  const preview = scheduler.repeat(toCard(stored), now);
+  const label = (grade: ReviewGrade) =>
+    formatInterval(preview[GRADE[grade]].card.due.getTime() - now.getTime());
+  return {
+    again: label("again"),
+    hard: label("hard"),
+    good: label("good"),
+    easy: label("easy"),
+  };
+}
+
+export function formatInterval(ms: number): string {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.round(hours / 24);
+  if (days < 30) return `${days}d`;
+  if (days < 365) return `${Math.round(days / 30)}mo`;
+  return `${(days / 365).toFixed(1).replace(".0", "")}y`;
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Card for an item sorted as "still know it". Remembering a word without any
+ * scheduled practice is itself evidence of a strong memory, so it starts at
+ * ~3 weeks of stability. Due dates are spread over 2-5 weeks so that sorting
+ * 200 words in one sitting does not make 200 reviews land on one day.
+ */
+export function knownStoredCard(now: Date, seed: string): StoredCard {
+  let h = 0;
+  for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const days = 14 + (h % 22);
+  return {
+    ...newStoredCard(now),
+    due: new Date(now.getTime() + days * DAY_MS).toISOString(),
+    stability: 21,
+    difficulty: 4,
+    scheduled_days: days,
+    reps: 1,
+    state: State.Review,
+    last_review_at: now.toISOString(),
+  };
+}
+
+export type WeekDay = { day: string; count: number };
+
+/** The last seven days, oldest first, with cards reviewed on each. */
+export function weekActivity(activeDays: string[], now = new Date()): WeekDay[] {
+  const counts = new Map<string, number>();
+  for (const day of activeDays) counts.set(day, (counts.get(day) ?? 0) + 1);
+  return Array.from({ length: 7 }, (_, i) => {
+    const day = dayKey(new Date(startOfUtcDay(now).getTime() - (6 - i) * DAY_MS));
+    return { day, count: counts.get(day) ?? 0 };
+  });
+}
+
+/** Full days since the last review, or null if there was none. */
+export function daysSince(lastDay: string | undefined, now = new Date()): number | null {
+  if (!lastDay) return null;
+  return Math.round(
+    (startOfUtcDay(now).getTime() - Date.parse(`${lastDay}T00:00:00Z`)) / DAY_MS,
+  );
 }
 
 // ---------------------------------------------------------------------------

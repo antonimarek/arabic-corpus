@@ -20,6 +20,8 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    // iOS fetches the manifest and icons without cookies, so a login redirect
+    // here would cost the home screen app its name and icon.
+    "/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|apple-icon|app-icon|sw.js|offline.html|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

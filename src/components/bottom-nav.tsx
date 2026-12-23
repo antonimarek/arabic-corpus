@@ -5,13 +5,8 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { signOut } from "@/app/login/actions";
-import { hideBottomNav, isMorePath, MORE_LINKS } from "@/lib/app-nav";
-
-const TABS = [
-  { href: "/today", label: "Today" },
-  { href: "/", label: "Search" },
-  { href: "/texts", label: "Texts" },
-] as const;
+import { Icon } from "@/components/icons";
+import { hideBottomNav, isMorePath, MORE_LINKS, TABS } from "@/lib/app-nav";
 
 export function BottomNav() {
   const pathname = usePathname();
@@ -41,7 +36,7 @@ export function BottomNav() {
   const moreActive = isMorePath(pathname);
 
   return (
-    <div ref={moreRef} className="md:hidden">
+    <div ref={moreRef} className="app-chrome md:hidden">
       {moreOpen ? (
         <div
           role="menu"
@@ -86,12 +81,13 @@ export function BottomNav() {
                 <Link
                   href={item.href}
                   aria-current={active ? "page" : undefined}
-                  className={`relative flex min-h-14 items-center justify-center px-1 text-center text-sm ${
+                  className={`flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 text-[11px] ${
                     active
-                      ? "font-semibold text-[var(--accent)] after:absolute after:top-0 after:h-0.5 after:w-8 after:rounded-full after:bg-[var(--accent)]"
+                      ? "font-semibold text-[var(--accent)]"
                       : "text-[var(--ink-muted)]"
                   }`}
                 >
+                  <Icon name={item.icon} />
                   {item.label}
                 </Link>
               </li>
@@ -103,13 +99,14 @@ export function BottomNav() {
               aria-expanded={moreOpen}
               aria-haspopup="menu"
               aria-current={moreActive ? "page" : undefined}
-              className={`flex min-h-14 w-full items-center justify-center px-1 text-center text-sm ${
+              className={`flex min-h-14 w-full flex-col items-center justify-center gap-0.5 px-1 text-[11px] ${
                 moreActive || moreOpen
                   ? "font-semibold text-[var(--accent)]"
                   : "text-[var(--ink-muted)]"
               }`}
               onClick={() => setMoreOpen((open) => !open)}
             >
+              <Icon name="more" />
               More
             </button>
           </li>

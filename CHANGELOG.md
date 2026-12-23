@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-12-23 — Today learns from the whole corpus, and works offline
+
+**Deploy order:** apply `20261223120000_review_words_and_phrases.sql` before
+deploying this version. `/today` fails without its columns. The migration is
+additive, so the previous version keeps working after it.
+
+- **Words and phrases are cards too.** Reviews used to cover example sentences
+  only. New cards are now mostly words, with a phrase and a sentence in every
+  five. Words you use most in your own texts come first.
+- **No cards without an answer.** Sentences without a translation are skipped
+  and counted on the Today screen. They used to be first in the queue.
+- **Meet, then ask.** A new item is shown with its meaning, forms and an example
+  from the corpus, then asked a few cards later. Missed cards return after three
+  others instead of at the end.
+- **Harder as you improve.** Arabic to meaning, then ordering the words, then
+  saying it from the meaning. Grade buttons show the next interval.
+- **Sort what you still know** (`/today/sort`). One tap per item for everything
+  never reviewed. Known items get a first check in 2 to 5 weeks.
+- **Home screen app.** Manifest, icons, `/today` as the start page, full-screen
+  sessions, tab bar icons, no zoom when a field gets focus.
+- **Offline.** The last Today page opens without a connection. Answers are kept
+  on the phone and sent once when it is back online.
+- **Listen.** Recorded lines play only when they have a start time. Otherwise the
+  phone's Arabic voice reads the card (standard Arabic, not Levantine).
+
 ## 2026-11-21 — Faster loading and tab switching
 
 - **Server next to the database.** Vercel functions now run in `dub1`

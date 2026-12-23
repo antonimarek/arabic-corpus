@@ -19,6 +19,9 @@ const notoNaskh = Noto_Naskh_Arabic({
 
 export const metadata: Metadata = {
   title: "Levantine corpus",
+  applicationName: "عربي",
+  appleWebApp: { capable: true, title: "عربي", statusBarStyle: "default" },
+  formatDetection: { telephone: false },
   description: "Levantine Arabic corpus for study and retrieval",
   metadataBase: new URL(getSiteUrl()),
 };
@@ -27,6 +30,10 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f5f2ec" },
+    { media: "(prefers-color-scheme: dark)", color: "#141311" },
+  ],
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

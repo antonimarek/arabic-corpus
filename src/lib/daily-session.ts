@@ -1,216 +1,364 @@
 import { linePlaybackWindow, normalizeLineStarts } from "@/lib/audio";
 import { signedTextAudioUrl } from "@/lib/audio-storage";
+import { extraForms, pairLabel, posKind, citationArabic, citationSlotForPos } from "@/lib/citation";
 import type { CorpusClient } from "@/lib/corpus/write";
 import {
   DAILY_DUE_CAP,
+  daysSince,
   MORE_BATCH,
   newSlotsLeft,
+  newStoredCard,
   orderDue,
   pickTodayDue,
+  previewIntervals,
   startOfUtcDay,
   streakDays,
+  weekActivity,
+  type StoredCard,
+  type WeekDay,
 } from "@/lib/review";
-import { countEnrolledToday } from "@/lib/session-data";
-import { splitTextLines } from "@/lib/text-lines";
+import {
+  cardKey,
+  findEntry,
+  glossWords,
+  lexiconIndex,
+  mixNew,
+  pickMode,
+  wordUsage,
+  type LexiconEntry,
+  type StudyCard,
+  type StudyItemType,
+} from "@/lib/study-cards";
+import { tokenizeArabic } from "@/lib/match-arabic";
 
-export type DailyCard = {
-  /** Stable client key: example id (a card is one example). */
-  key: string;
-  kind: "due" | "new";
-  reviewId: string | null;
-  exampleId: string;
-  arabic: string;
-  translation: string | null;
-  textId: string | null;
-  textTitle: string | null;
-  sourceLine: number | null;
-  contextBefore: string | null;
-  contextAfter: string | null;
-  audioUrl: string | null;
-  startMs: number | null;
-  endMs: number | null;
+/** Memory at or above this many days of FSRS stability counts as solid. */
+const SOLID_STABILITY = 21;
+
+export type StudyProgress = {
+  solid: number;
+  learning: number;
+  unseen: number;
 };
 
 export type DailySession = {
-  cards: DailyCard[];
+  cards: StudyCard[];
+  /** When the queue was built. Grades made later than this hide a card. */
+  loadedAt: number;
   /** Distinct cards graded today before this page load. */
   doneToday: number;
   streak: number;
+  week: WeekDay[];
+  /** Days since the last review, null if never. */
+  idleDays: number | null;
+  progress: StudyProgress;
+  /** Words and phrases that were never reviewed or sorted. */
+  sortable: number;
+  /** Sentences left out because they have no translation to check against. */
+  untranslated: number;
 };
 
-type TextJoin = {
+type StudyItem = {
+  type: StudyItemType;
   id: string;
-  title: string;
   arabic: string;
-  audio_path: string | null;
-  audio_duration_ms: number | null;
-  audio_line_starts_ms: number[] | null;
-  created_at?: string;
+  meanings: string[];
+  forms: { label: string; arabic: string }[];
+  createdAt: string;
+  textId: string | null;
+  sourceLine: number | null;
 };
 
-type ExampleRow = {
+type ReviewRow = StoredCard & {
   id: string;
-  arabic: string;
-  translation: string | null;
-  source_line: number | null;
-  text_id: string | null;
-  created_at?: string;
-  texts: TextJoin | TextJoin[] | null;
+  key: string;
 };
 
-const TEXT_COLS =
-  "id, title, arabic, audio_path, audio_duration_ms, audio_line_starts_ms";
-const EXAMPLE_COLS = `id, arabic, translation, source_line, text_id, texts(${TEXT_COLS})`;
+type Corpus = {
+  items: Map<string, StudyItem>;
+  reviews: Map<string, ReviewRow>;
+  index: ReturnType<typeof lexiconIndex>;
+  usage: ReturnType<typeof wordUsage>;
+  untranslated: number;
+};
 
-function one<T>(value: T | T[] | null | undefined): T | null {
-  if (Array.isArray(value)) return value[0] ?? null;
-  return value ?? null;
+const PAGE = 1000;
+
+/** PostgREST returns at most 1000 rows per request. */
+async function allRows<T>(
+  page: (
+    from: number,
+    to: number,
+  ) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await page(from, from + PAGE - 1);
+    if (error) throw new Error(error.message);
+    rows.push(...(data ?? []));
+    if ((data?.length ?? 0) < PAGE) return rows;
+  }
 }
 
-function neighbour(lines: string[], from: number, step: -1 | 1): string | null {
-  for (let i = from + step; i >= 0 && i < lines.length; i += step) {
-    const line = lines[i]?.trim();
-    if (line) return line;
+/** English first, then the rest, without repeats ("to fix" / "to fix in place"). */
+function uniqueMeanings(
+  senses: { gloss: string; lang: string; created_at: string }[],
+): string[] {
+  const sorted = [...senses].sort((a, b) => {
+    const lang = Number(b.lang === "en") - Number(a.lang === "en");
+    return lang !== 0 ? lang : a.created_at.localeCompare(b.created_at);
+  });
+  const kept: string[] = [];
+  for (const { gloss } of sorted) {
+    const value = gloss.trim();
+    if (!value) continue;
+    const lower = value.toLowerCase();
+    if (kept.some((other) => other.toLowerCase().includes(lower))) continue;
+    kept.push(value);
   }
-  return null;
+  return kept;
+}
+
+async function loadCorpus(supabase: CorpusClient): Promise<Corpus> {
+  const [vocabulary, structures, examples, reviewRows] = await Promise.all([
+    allRows((from, to) =>
+      supabase
+        .from("vocabulary")
+        .select(
+          "id, arabic, part_of_speech, created_at, vocabulary_senses(gloss, lang, created_at), vocabulary_forms(id, arabic, slot)",
+        )
+        .order("id")
+        .range(from, to),
+    ),
+    allRows((from, to) =>
+      supabase
+        .from("structures")
+        .select("id, arabic_form, meaning, created_at")
+        .order("id")
+        .range(from, to),
+    ),
+    allRows((from, to) =>
+      supabase
+        .from("examples")
+        .select("id, arabic, translation, text_id, source_line, created_at")
+        .order("id")
+        .range(from, to),
+    ),
+    allRows((from, to) =>
+      supabase
+        .from("review_items")
+        .select(
+          "id, example_id, vocabulary_id, structure_id, due, stability, difficulty, elapsed_days, scheduled_days, learning_steps, reps, lapses, state, last_review_at",
+        )
+        .order("id")
+        .range(from, to),
+    ),
+  ]);
+
+  const items = new Map<string, StudyItem>();
+  const lexicon: LexiconEntry[] = [];
+  for (const row of vocabulary) {
+    const meanings = uniqueMeanings(row.vocabulary_senses ?? []);
+    if (meanings.length === 0) continue;
+    const forms = row.vocabulary_forms ?? [];
+    const slot = citationSlotForPos(row.part_of_speech);
+    const pair = slot ? citationArabic(forms, slot) : null;
+    const label = pairLabel(posKind(row.part_of_speech));
+    items.set(cardKey("word", row.id), {
+      type: "word",
+      id: row.id,
+      arabic: row.arabic,
+      meanings,
+      forms: pair && label ? [{ label, arabic: pair }] : [],
+      createdAt: row.created_at,
+      textId: null,
+      sourceLine: null,
+    });
+    lexicon.push({
+      id: row.id,
+      arabic: row.arabic,
+      gloss: meanings[0]!,
+      forms: [...(pair ? [pair] : []), ...extraForms(forms).map((f) => f.arabic)],
+    });
+  }
+  for (const row of structures) {
+    const arabic = row.arabic_form?.trim();
+    const meaning = row.meaning?.trim();
+    if (!arabic || !meaning) continue;
+    items.set(cardKey("phrase", row.id), {
+      type: "phrase",
+      id: row.id,
+      arabic,
+      meanings: [meaning],
+      forms: [],
+      createdAt: row.created_at,
+      textId: null,
+      sourceLine: null,
+    });
+  }
+  let untranslated = 0;
+  for (const row of examples) {
+    const meaning = row.translation?.trim();
+    // Without a translation there is nothing to check an answer against.
+    if (!meaning) {
+      untranslated += 1;
+      continue;
+    }
+    items.set(cardKey("sentence", row.id), {
+      type: "sentence",
+      id: row.id,
+      arabic: row.arabic,
+      meanings: [meaning],
+      forms: [],
+      createdAt: row.created_at,
+      textId: row.text_id,
+      sourceLine: row.source_line,
+    });
+  }
+
+  const reviews = new Map<string, ReviewRow>();
+  for (const row of reviewRows) {
+    const key = row.vocabulary_id
+      ? cardKey("word", row.vocabulary_id)
+      : row.structure_id
+        ? cardKey("phrase", row.structure_id)
+        : cardKey("sentence", row.example_id ?? "");
+    if (items.has(key)) reviews.set(key, { ...row, key });
+  }
+
+  const index = lexiconIndex(lexicon);
+  return { items, reviews, index, usage: wordUsage(examples, index), untranslated };
+}
+
+/**
+ * Items never reviewed, best first. Words: how often they turn up in your own
+ * texts. Sentences: how many of their words you have already met. Items
+ * marked "learn again" while sorting (enrolled, still state 0) go first.
+ */
+function newPools(corpus: Corpus): Record<StudyItemType, StudyItem[]> {
+  const met = (item: StudyItem) => {
+    const tokens = tokenizeArabic(item.arabic);
+    if (tokens.length === 0) return 0;
+    const hits = tokens.filter((token) => {
+      const entry = findEntry(token.surface, corpus.index);
+      const review = entry && corpus.reviews.get(cardKey("word", entry.id));
+      return Boolean(review && review.state !== 0);
+    });
+    return hits.length / tokens.length;
+  };
+  const pools: Record<StudyItemType, { item: StudyItem; rank: number[] }[]> = {
+    word: [],
+    phrase: [],
+    sentence: [],
+  };
+  for (const [key, item] of corpus.items) {
+    const review = corpus.reviews.get(key);
+    if (review && review.state !== 0) continue;
+    const marked = review ? 0 : 1;
+    pools[item.type].push({
+      item,
+      rank:
+        item.type === "word"
+          ? [marked, -(corpus.usage.get(item.id)?.count ?? 0)]
+          : [marked, -met(item), item.arabic.length],
+    });
+  }
+  const sorted = (type: StudyItemType) =>
+    pools[type]
+      .sort((a, b) => {
+        for (let i = 0; i < a.rank.length; i += 1) {
+          const diff = a.rank[i]! - b.rank[i]!;
+          if (diff !== 0) return diff;
+        }
+        return b.item.createdAt.localeCompare(a.item.createdAt);
+      })
+      .map((row) => row.item);
+  return {
+    word: sorted("word"),
+    phrase: sorted("phrase"),
+    sentence: sorted("sentence"),
+  };
 }
 
 async function toCards(
   supabase: CorpusClient,
-  rows: Array<{
-    kind: DailyCard["kind"];
-    reviewId: string | null;
-    example: ExampleRow;
-  }>,
-): Promise<DailyCard[]> {
-  const paths = [
-    ...new Set(
-      rows
-        .map((row) => one(row.example.texts)?.audio_path)
-        .filter((path): path is string => Boolean(path)),
-    ),
+  corpus: Corpus,
+  picked: StudyItem[],
+  now: Date,
+): Promise<StudyCard[]> {
+  const textIds = [
+    ...new Set(picked.map((i) => i.textId).filter((id): id is string => Boolean(id))),
   ];
-  const urls = new Map(
+  const texts = new Map<
+    string,
+    {
+      title: string;
+      audioUrl: string | null;
+      starts: (number | null)[];
+      durationMs: number | null;
+    }
+  >();
+  if (textIds.length > 0) {
+    const { data, error } = await supabase
+      .from("texts")
+      .select("id, title, audio_path, audio_duration_ms, audio_line_starts_ms")
+      .in("id", textIds);
+    if (error) throw new Error(error.message);
     await Promise.all(
-      paths.map(
-        async (path) =>
-          [path, await signedTextAudioUrl(supabase, path)] as const,
-      ),
-    ),
-  );
-  return rows.map(({ kind, reviewId, example }) => {
-    const text = one(example.texts);
-    const line = example.source_line;
-    const lines = text?.arabic ? splitTextLines(text.arabic) : [];
+      (data ?? []).map(async (text) => {
+        texts.set(text.id, {
+          title: text.title,
+          audioUrl: await signedTextAudioUrl(supabase, text.audio_path),
+          starts: normalizeLineStarts(text.audio_line_starts_ms),
+          durationMs: text.audio_duration_ms,
+        });
+      }),
+    );
+  }
+
+  return picked.map((item) => {
+    const key = cardKey(item.type, item.id);
+    const review = corpus.reviews.get(key) ?? null;
+    const fresh = !review || review.state === 0;
+    const text = item.textId ? texts.get(item.textId) : undefined;
     const span =
-      line != null
-        ? linePlaybackWindow(
-            normalizeLineStarts(text?.audio_line_starts_ms),
-            line,
-            text?.audio_duration_ms ?? null,
-          )
+      text && item.sourceLine != null
+        ? linePlaybackWindow(text.starts, item.sourceLine, text.durationMs)
         : null;
+    const usage =
+      item.type === "word" ? corpus.usage.get(item.id)?.best : undefined;
     return {
-      key: example.id,
-      kind,
-      reviewId,
-      exampleId: example.id,
-      arabic: example.arabic,
-      translation: example.translation,
-      textId: text?.id ?? example.text_id,
+      key,
+      type: item.type,
+      itemId: item.id,
+      kind: fresh ? "new" : "due",
+      mode: pickMode(item.type, item.arabic, review),
+      arabic: item.arabic,
+      meaning: item.meanings[0]!,
+      moreMeanings: item.meanings.slice(1),
+      forms: item.forms,
+      usage: usage
+        ? { arabic: usage.arabic, translation: usage.translation }
+        : null,
+      words: item.type === "word" ? [] : glossWords(item.arabic, corpus.index),
+      textId: item.textId,
       textTitle: text?.title ?? null,
-      sourceLine: line,
-      contextBefore: line != null ? neighbour(lines, line - 1, -1) : null,
-      contextAfter: line != null ? neighbour(lines, line - 1, 1) : null,
-      audioUrl: text?.audio_path ? (urls.get(text.audio_path) ?? null) : null,
+      sourceLine: item.sourceLine,
+      // Only a stamped line is worth playing: without a start time the button
+      // would play the whole recording from the top.
+      audioUrl: span ? (text?.audioUrl ?? null) : null,
       startMs: span?.startMs ?? null,
       endMs: span?.endMs ?? null,
-    };
+      next: previewIntervals(fresh ? newStoredCard(now) : review, now),
+    } satisfies StudyCard;
   });
 }
 
-async function loadDueStubs(supabase: CorpusClient, now: Date) {
-  const { data, error } = await supabase
-    .from("review_items")
-    .select("id, due, state")
-    .lte("due", now.toISOString());
-  if (error) throw new Error(error.message);
-  return data ?? [];
-}
-
-async function loadDueByIds(
-  supabase: CorpusClient,
-  ids: string[],
-): Promise<DailyCard[]> {
-  if (ids.length === 0) return [];
-  const { data, error } = await supabase
-    .from("review_items")
-    .select(`id, examples(${EXAMPLE_COLS})`)
-    .in("id", ids);
-  if (error) throw new Error(error.message);
-  const byId = new Map((data ?? []).map((row) => [row.id, row]));
-  const rows = ids.flatMap((id) => {
-    const example = one(
-      byId.get(id)?.examples as ExampleRow | ExampleRow[] | null,
-    );
-    return example ? [{ kind: "due" as const, reviewId: id, example }] : [];
-  });
-  return toCards(supabase, rows);
-}
-
-/**
- * New cards: examples not in review yet. Text-linked lines come first (most
- * recent text first, oldest line first so the dialogue reads in order), then
- * standalone examples, newest first.
- */
-async function loadNewCards(
-  supabase: CorpusClient,
-  limit: number,
-  excludeExampleIds: string[] = [],
-): Promise<DailyCard[]> {
-  if (limit <= 0) return [];
-  let query = supabase
-    .from("examples")
-    .select(
-      `${EXAMPLE_COLS.replace("texts(", "texts(created_at, ")}, created_at, review_items(id)`,
-    )
-    .is("review_items", null)
-    .order("created_at", { ascending: false })
-    .limit(80);
-  if (excludeExampleIds.length > 0) {
-    query = query.not("id", "in", `(${excludeExampleIds.join(",")})`);
-  }
-  const { data, error } = await query;
-  if (error) throw new Error(error.message);
-  const rows = ((data ?? []) as unknown as ExampleRow[])
-    .map((example) => ({ example, text: one(example.texts) }))
-    .sort((a, b) => {
-      if (Boolean(a.text) !== Boolean(b.text)) return a.text ? -1 : 1;
-      if (!a.text || !b.text) {
-        return (b.example.created_at ?? "").localeCompare(
-          a.example.created_at ?? "",
-        );
-      }
-      const byText = (b.text?.created_at ?? "").localeCompare(
-        a.text?.created_at ?? "",
-      );
-      if (byText !== 0) return byText;
-      if (a.example.text_id !== b.example.text_id) {
-        return (a.example.text_id ?? "").localeCompare(b.example.text_id ?? "");
-      }
-      return (a.example.source_line ?? 0) - (b.example.source_line ?? 0);
-    })
-    .slice(0, limit)
-    .map(({ example }) => ({ kind: "new" as const, reviewId: null, example }));
-  return toCards(supabase, rows);
-}
-
-async function loadLogDays(supabase: CorpusClient) {
+async function loadLog(supabase: CorpusClient) {
   const { data, error } = await supabase
     .from("review_log")
-    .select("review_item_id, was_new, reviewed_on")
+    .select("review_item_id, was_new, reviewed_on, source")
     .order("reviewed_on", { ascending: false })
-    .limit(3000);
+    .limit(1000);
   // Streak/cap bookkeeping is non-critical: never block the cards on it.
   if (error) {
     console.error("review_log unavailable:", error.message);
@@ -219,59 +367,105 @@ async function loadLogDays(supabase: CorpusClient) {
   return data ?? [];
 }
 
+function dueReviews(corpus: Corpus, now: Date): ReviewRow[] {
+  const at = now.getTime();
+  return [...corpus.reviews.values()].filter(
+    (row) => row.state !== 0 && Date.parse(row.due) <= at,
+  );
+}
+
+function itemsOf(corpus: Corpus, rows: ReviewRow[]): StudyItem[] {
+  return rows.map((row) => corpus.items.get(row.key)!);
+}
+
 export async function loadDailySession(
   supabase: CorpusClient,
   now = new Date(),
 ): Promise<DailySession> {
-  const [stubs, log, enrolledToday] = await Promise.all([
-    loadDueStubs(supabase, now),
-    loadLogDays(supabase),
-    countEnrolledToday(supabase, now),
-  ]);
+  const [corpus, log] = await Promise.all([loadCorpus(supabase), loadLog(supabase)]);
   const today = startOfUtcDay(now).toISOString().slice(0, 10);
-  const todayRows = log.filter((row) => row.reviewed_on === today);
-  const doneToday = new Set(todayRows.map((row) => row.review_item_id)).size;
-  const reviewedDueToday = new Set(
-    todayRows.filter((row) => !row.was_new).map((row) => row.review_item_id),
-  ).size;
-
-  const dueIds = pickTodayDue(stubs, reviewedDueToday, DAILY_DUE_CAP).map(
-    (stub) => stub.id,
+  const todayRows = log.filter(
+    (row) => row.reviewed_on === today && row.source !== "sort",
   );
-  const [due, fresh] = await Promise.all([
-    loadDueByIds(supabase, dueIds),
-    loadNewCards(supabase, newSlotsLeft(enrolledToday)),
-  ]);
+  const distinct = (rows: typeof todayRows) =>
+    new Set(rows.map((row) => row.review_item_id)).size;
+  const newToday = new Set(
+    todayRows.filter((row) => row.was_new).map((row) => row.review_item_id),
+  );
+
+  const due = pickTodayDue(
+    dueReviews(corpus, now),
+    // Second looks at today's new cards don't use up the review cap.
+    distinct(todayRows.filter((row) => !newToday.has(row.review_item_id))),
+    DAILY_DUE_CAP,
+  );
+  const pools = newPools(corpus);
+  const fresh = mixNew(pools, newSlotsLeft(newToday.size));
+  const days = log.map((row) => row.reviewed_on);
+
+  let solid = 0;
+  let learning = 0;
+  for (const row of corpus.reviews.values()) {
+    if (row.state === 0) continue;
+    if (row.state === 2 && row.stability >= SOLID_STABILITY) solid += 1;
+    else learning += 1;
+  }
 
   return {
-    cards: [...due, ...fresh],
-    doneToday,
-    streak: streakDays(
-      log.map((row) => row.reviewed_on),
-      now,
-    ),
+    cards: await toCards(supabase, corpus, [...itemsOf(corpus, due), ...fresh], now),
+    loadedAt: now.getTime(),
+    doneToday: distinct(todayRows),
+    streak: streakDays(days, now),
+    week: weekActivity(days, now),
+    idleDays: daysSince(days[0], now),
+    progress: { solid, learning, unseen: corpus.items.size - solid - learning },
+    sortable: sortItems(corpus).length,
+    untranslated: corpus.untranslated,
   };
 }
 
 /** "+5 more": next due cards past today's cap, else new ones (cap waived). */
 export async function loadMoreCards(
   supabase: CorpusClient,
-  excludeExampleIds: string[],
-  excludeReviewIds: string[],
+  excludeKeys: string[],
   now = new Date(),
-): Promise<DailyCard[]> {
-  const skip = new Set(excludeReviewIds);
-  const stubs = orderDue(
-    (await loadDueStubs(supabase, now)).filter((stub) => !skip.has(stub.id)),
+): Promise<StudyCard[]> {
+  const corpus = await loadCorpus(supabase);
+  const skip = new Set(excludeKeys);
+  const due = orderDue(
+    dueReviews(corpus, now).filter((row) => !skip.has(row.key)),
+  ).slice(0, MORE_BATCH);
+  const pools = newPools(corpus);
+  for (const type of ["word", "phrase", "sentence"] as const) {
+    pools[type] = pools[type].filter((item) => !skip.has(cardKey(type, item.id)));
+  }
+  const fresh = mixNew(pools, MORE_BATCH - due.length);
+  return toCards(supabase, corpus, [...itemsOf(corpus, due), ...fresh], now);
+}
+
+export type SortItem = {
+  key: string;
+  type: "word" | "phrase";
+  itemId: string;
+  arabic: string;
+  meaning: string;
+};
+
+function sortItems(corpus: Corpus): SortItem[] {
+  const pools = newPools(corpus);
+  return (["word", "phrase"] as const).flatMap((type) =>
+    pools[type]
+      .filter((item) => !corpus.reviews.has(cardKey(type, item.id)))
+      .map((item) => ({
+        key: cardKey(type, item.id),
+        type,
+        itemId: item.id,
+        arabic: item.arabic,
+        meaning: item.meanings.slice(0, 2).join(" · "),
+      })),
   );
-  const due = await loadDueByIds(
-    supabase,
-    stubs.slice(0, MORE_BATCH).map((stub) => stub.id),
-  );
-  const fresh = await loadNewCards(
-    supabase,
-    MORE_BATCH - due.length,
-    excludeExampleIds,
-  );
-  return [...due, ...fresh];
+}
+
+export async function loadSortItems(supabase: CorpusClient): Promise<SortItem[]> {
+  return sortItems(await loadCorpus(supabase));
 }

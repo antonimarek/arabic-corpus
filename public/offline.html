@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Offline</title>
+    <style>
+      :root { color-scheme: light dark; --bg: #f5f2ec; --ink: #1f1c18; --accent: #0e6b5e; --on: #fff; }
+      @media (prefers-color-scheme: dark) { :root { --bg: #141311; --ink: #ece7df; --accent: #3fb5a2; --on: #0c1f1c; } }
+      body { margin: 0; min-height: 100dvh; display: grid; place-content: center; gap: 1rem; padding: 1.5rem; text-align: center; background: var(--bg); color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
+      p { margin: 0; max-width: 20rem; }
+      a { padding: 0.875rem 1.25rem; border-radius: 14px; background: var(--accent); color: var(--on); font-weight: 600; text-decoration: none; }
+    </style>
+  </head>
+  <body>
+    <p>You're offline, and this page needs a connection. Today's cards work without one.</p>
+    <a href="/today">Open Today</a>
+  </body>
+</html>

@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   DAILY_DUE_CAP,
+  daysSince,
+  formatInterval,
+  gradeStoredCard,
+  knownStoredCard,
   newSlotsLeft,
   orderDue,
   pickTodayDue,
   spreadBacklog,
   streakDays,
+  weekActivity,
   type DueStub,
 } from "@/lib/review";
 
@@ -98,5 +103,53 @@ describe("streak", () => {
 
   it("ignores duplicate days", () => {
     expect(streakDays(["2026-11-21", "2026-11-21"], now)).toBe(1);
+  });
+});
+
+describe("sorted as known", () => {
+  const now = new Date("2026-12-23T10:00:00.000Z");
+
+  it("spreads the first check over 2 to 5 weeks", () => {
+    const days = Array.from(
+      { length: 200 },
+      (_, i) =>
+        (Date.parse(knownStoredCard(now, `item-${i * 7919}`).due) - now.getTime()) /
+        86_400_000,
+    );
+    expect(Math.min(...days)).toBeGreaterThanOrEqual(14);
+    expect(Math.max(...days)).toBeLessThanOrEqual(35);
+    expect(new Set(days).size).toBeGreaterThan(15);
+  });
+
+  it("is a card FSRS can grade later", () => {
+    const card = knownStoredCard(now, "x");
+    const later = new Date(card.due);
+    const good = gradeStoredCard(card, "good", later);
+    const again = gradeStoredCard(card, "again", later);
+    expect(good.stability).toBeGreaterThan(card.stability);
+    expect(again.stability).toBeLessThan(card.stability);
+  });
+});
+
+describe("week and labels", () => {
+  const now = new Date("2026-12-23T10:00:00.000Z");
+
+  it("lists seven days ending today", () => {
+    const week = weekActivity(["2026-12-23", "2026-12-23", "2026-12-01"], now);
+    expect(week).toHaveLength(7);
+    expect(week[0]).toEqual({ day: "2026-12-17", count: 0 });
+    expect(week[6]).toEqual({ day: "2026-12-23", count: 2 });
+  });
+
+  it("counts days away", () => {
+    expect(daysSince("2026-12-13", now)).toBe(10);
+    expect(daysSince(undefined, now)).toBeNull();
+  });
+
+  it("formats intervals", () => {
+    const d = 86_400_000;
+    expect([600_000, d / 4, d, 45 * d, 548 * d].map(formatInterval)).toEqual([
+      "10m", "6h", "1d", "2mo", "1.5y",
+    ]);
   });
 });

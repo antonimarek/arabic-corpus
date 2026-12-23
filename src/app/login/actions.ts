@@ -49,7 +49,7 @@ export async function signInWithPassword(
     return { error: "This email is not allowed to access this app." };
   }
 
-  redirect("/");
+  redirect("/today");
 }
 
 export async function signOut() {

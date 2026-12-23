@@ -99,6 +99,8 @@ export async function loadDueCards(
     .select(
       "id, example_id, examples(id, arabic, translation, source_line, text_id, texts(id, title, audio_path, audio_duration_ms, audio_line_starts_ms))",
     )
+    // Words and phrases are reviewed in the daily session, not in text sessions.
+    .not("example_id", "is", null)
     .lte("due", new Date().toISOString())
     .order("due", { ascending: true })
     .limit(limit);
@@ -110,7 +112,7 @@ async function mapRetrieveCards(
   supabase: CorpusClient,
   rows: Array<{
     id: string;
-    example_id: string;
+    example_id: string | null;
     examples: ExampleJoin | ExampleJoin[] | null;
   }>,
 ): Promise<RetrieveCard[]> {

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-26 — Today opens at once
+
+- **Saved copy first.** Today opens from the copy on the phone, shows its age,
+  and updates in place. It also updates when the app comes back after five
+  minutes or on a new day. Start waits up to four seconds for the new cards.
+- **Safe copies only.** A page is saved only if it arrived whole and all its
+  files are on the phone. A copy that fails to start is skipped on the next open.
+- **Fixed:** signing out left the saved Today page on the phone.
+- **Loading star.** The app icon folds and unfolds while something loads.
+- **Start images** in the background colour for iPhones. iOS may only pick them
+  up after the home screen icon is added again.
+
 ## 2026-12-23 — Keep the database awake
 
 - Two daily crons call `/api/keep-warm`, which makes a few small reads so that

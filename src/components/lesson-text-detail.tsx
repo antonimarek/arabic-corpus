@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { LoadingLine } from "@/components/loading-star";
 import { LessonTextTabs, type LessonTextTab } from "@/components/lesson-text-tabs";
 import { TextAudioPlayer } from "@/components/text-audio-player";
 import { createClient } from "@/lib/supabase/client";
@@ -22,7 +23,7 @@ const LessonAiStudyPlan = dynamic(
     import("@/components/lesson-ai-study-plan").then((mod) => mod.LessonAiStudyPlan),
   {
     loading: () => (
-      <p className="text-sm text-[var(--ink-muted)]">Loading study plan…</p>
+      <LoadingLine>Loading study plan…</LoadingLine>
     ),
   },
 );
@@ -31,7 +32,7 @@ const LessonStudyPack = dynamic(
     import("@/components/lesson-study-pack").then((mod) => mod.LessonStudyPack),
   {
     loading: () => (
-      <p className="text-sm text-[var(--ink-muted)]">Loading study pack…</p>
+      <LoadingLine>Loading study pack…</LoadingLine>
     ),
   },
 );
@@ -48,7 +49,7 @@ const LessonDialogueReader = dynamic(
     ),
   {
     loading: () => (
-      <p className="text-sm text-[var(--ink-muted)]">Loading dialogue…</p>
+      <LoadingLine>Loading dialogue…</LoadingLine>
     ),
   },
 );
@@ -57,7 +58,7 @@ const TextLineReader = dynamic(
     import("@/components/text-line-reader").then((mod) => mod.TextLineReader),
   {
     loading: () => (
-      <p className="text-sm text-[var(--ink-muted)]">Loading text…</p>
+      <LoadingLine>Loading text…</LoadingLine>
     ),
   },
 );
@@ -138,7 +139,7 @@ export function LessonTextDetail({ text }: LessonTextDetailProps) {
             nonEmptyLineCount={nonEmptyLineCount}
           />
         ) : null}
-        <p className="text-sm text-[var(--ink-muted)]">Loading study…</p>
+        <LoadingLine>Loading study…</LoadingLine>
       </div>
     );
   }

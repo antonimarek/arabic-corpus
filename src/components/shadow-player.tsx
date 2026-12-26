@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { markStudyDay } from "@/app/(app)/shadow/actions";
 import { saveTextLineStarts } from "@/app/(app)/texts/audio-actions";
+import { LoadingLine } from "@/components/loading-star";
 import { ActionBar } from "@/components/daily-session";
 import { FocusMode } from "@/components/focus-mode";
 import { Icon } from "@/components/icons";
@@ -521,9 +522,7 @@ export function ShadowPlayer({ text }: { text: ShadowText }) {
               The recording did not load. Tap to try again.
             </button>
           ) : !loaded ? (
-            <p role="status" className="text-center text-sm text-[var(--ink-muted)]">
-              Loading the recording…
-            </p>
+            <LoadingLine className="justify-center">Loading the recording…</LoadingLine>
           ) : !ready ? (
             <Link href={`/texts/${text.id}`} className="text-center text-sm text-[var(--accent)]">
               Couldn&apos;t find where this line starts. Set it on the text page.

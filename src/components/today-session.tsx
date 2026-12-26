@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Suspense, use, useEffect, useState, type ReactNode } from "react";
 
+import { LoadingStar } from "@/components/loading-star";
 import { FocusTargetStrip } from "@/components/focus-target-strip";
 import { LearnExampleList } from "@/components/learn-example-list";
 import { RetrieveQueue } from "@/components/retrieve-queue";
@@ -94,9 +95,8 @@ function FiveMinuteSession(
 
 function SessionSkeleton() {
   return (
-    <div className="flex flex-col gap-3" aria-busy="true">
-      <div className="h-4 w-24 animate-pulse rounded bg-[var(--line)]" />
-      <div className="h-28 animate-pulse rounded-md bg-[var(--line)] opacity-60" />
+    <div className="flex h-32 items-center justify-center text-[var(--accent)]" aria-busy="true">
+      <LoadingStar size={56} />
     </div>
   );
 }

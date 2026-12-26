@@ -1,5 +1,6 @@
 "use client";
 
+import { LoadingLine } from "@/components/loading-star";
 import { useEffect, useState } from "react";
 
 import { searchVocabulary } from "@/app/(app)/vocabulary/search-actions";
@@ -79,7 +80,7 @@ export function PatternLinkVocab({
           {searchError}
         </p>
       ) : searching ? (
-        <p className="text-sm text-[var(--ink-muted)]">Searching…</p>
+        <LoadingLine>Searching…</LoadingLine>
       ) : options.length === 0 ? (
         <p className="text-sm text-[var(--ink-muted)]">No matches.</p>
       ) : (

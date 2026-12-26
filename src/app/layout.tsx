@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Instrument_Sans, Noto_Naskh_Arabic } from "next/font/google";
 
 import { getSiteUrl } from "@/lib/env";
+import { START_IMAGES } from "@/lib/start-images";
 
 import "./globals.css";
 
@@ -20,7 +21,15 @@ const notoNaskh = Noto_Naskh_Arabic({
 export const metadata: Metadata = {
   title: "Levantine corpus",
   applicationName: "عربي",
-  appleWebApp: { capable: true, title: "عربي", statusBarStyle: "default" },
+  appleWebApp: {
+    capable: true,
+    title: "عربي",
+    statusBarStyle: "default",
+    startupImage: START_IMAGES.map(({ name, media }) => ({
+      url: `/start-image/${name}`,
+      media,
+    })),
+  },
   formatDetection: { telephone: false },
   description: "Levantine Arabic corpus for study and retrieval",
   metadataBase: new URL(getSiteUrl()),

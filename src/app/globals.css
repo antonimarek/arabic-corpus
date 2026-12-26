@@ -306,3 +306,74 @@ select:focus-visible {
     transform: none;
   }
 }
+
+/* The icon as a loading sign: see components/loading-star.tsx. */
+.star {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  /* Fast loads finish before it appears, so it never just flashes. */
+  animation: star-in 0.25s ease-out 0.15s both;
+}
+
+.star > span {
+  position: absolute;
+  inset: 14.65%;
+  background: currentColor;
+  animation: star-turn 2.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+
+.star > span + span {
+  transform: rotate(45deg);
+  animation-name: star-turn-back;
+}
+
+.star > svg {
+  position: absolute;
+  inset: 0;
+  fill: var(--star-letter, var(--on-accent));
+}
+
+@keyframes star-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes star-turn {
+  50% {
+    transform: rotate(45deg);
+  }
+  to {
+    transform: rotate(90deg);
+  }
+}
+
+@keyframes star-turn-back {
+  from {
+    transform: rotate(45deg);
+  }
+  50% {
+    transform: none;
+  }
+  to {
+    transform: rotate(-45deg);
+  }
+}
+
+@keyframes star-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .star {
+    animation: star-breathe 2.4s ease-in-out infinite;
+  }
+
+  .star > span,
+  .star > span + span {
+    animation: none;
+  }
+}

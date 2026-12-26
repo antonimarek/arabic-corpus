@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 
 import { deleteText } from "@/app/(app)/texts/actions";
+import { LoadingLine } from "@/components/loading-star";
 import { ConfirmDelete } from "@/components/confirm-delete";
 import { ExampleList } from "@/components/example-list";
 import { FocusTargetStrip } from "@/components/focus-target-strip";
@@ -33,7 +34,7 @@ const LessonTextDetail = dynamic(
     import("@/components/lesson-text-detail").then((mod) => mod.LessonTextDetail),
   {
     loading: () => (
-      <p className="text-sm text-[var(--ink-muted)]">Loading lesson…</p>
+      <LoadingLine>Loading lesson…</LoadingLine>
     ),
   },
 );
@@ -43,7 +44,7 @@ const TextLineReader = dynamic(
     import("@/components/text-line-reader").then((mod) => mod.TextLineReader),
   {
     loading: () => (
-      <p className="text-sm text-[var(--ink-muted)]">Loading text…</p>
+      <LoadingLine>Loading text…</LoadingLine>
     ),
   },
 );

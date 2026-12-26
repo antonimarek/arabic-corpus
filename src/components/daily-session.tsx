@@ -1,19 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { use, useCallback, useEffect, useMemo, useState } from "react";
 
 import { moreCards } from "@/app/(app)/today/actions";
 import { FocusMode } from "@/components/focus-mode";
 import { Icon } from "@/components/icons";
+import { LoadingStar } from "@/components/loading-star";
 import { Arabic, StudyCardView } from "@/components/study-card";
 import type { DailySession } from "@/lib/daily-session";
 import type { GradeEntry } from "@/lib/grade-outbox";
 import type { ReviewGrade, WeekDay } from "@/lib/review";
 import type { StudyCard } from "@/lib/study-cards";
 import { advance, initialSteps, itemsLeft, type StudyStep } from "@/lib/study-queue";
+import { copyTime, rollForward, utcDay } from "@/lib/today-copy";
+import type { TodayState } from "@/lib/today-store";
 import { gradeOutbox, useOutboxState } from "@/lib/use-grade-outbox";
+import { todayStore, useDay, useToday } from "@/lib/use-today";
 
 const GRADES: { id: ReviewGrade; label: string; key: string; color: string }[] = [
   { id: "again", label: "Again", key: "1", color: "var(--grade-again)" },
@@ -25,6 +28,8 @@ const GRADES: { id: ReviewGrade; label: string; key: string; color: string }[] =
 /** After this many days away, sorting comes before new material. */
 const LONG_BREAK_DAYS = 14;
 const SECONDS_PER_CARD = 20;
+/** How long Start waits for new data when the page is an old copy. */
+const START_WAIT_MS = 4000;
 
 type Phase = "start" | "study" | "end";
 
@@ -35,11 +40,7 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 export function DailySessionView({ session }: { session: Promise<DailySession> }) {
-  const latest = use(session);
-  // Saving a grade can refresh the page data mid-session. Counts here add this
-  // session's cards to what was done before it, so pin the data at Start.
-  const [pinned, setPinned] = useState<DailySession | null>(null);
-  const initial = pinned ?? latest;
+  const rendered = use(session);
   const [phase, setPhase] = useState<Phase>("start");
   const [steps, setSteps] = useState<StudyStep[] | null>(null);
   const [seen, setSeen] = useState<Map<string, StudyCard>>(() => new Map());
@@ -50,26 +51,64 @@ export function DailySessionView({ session }: { session: Promise<DailySession> }
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreNote, setMoreNote] = useState<string | null>(null);
 
-  const router = useRouter();
+  const [waiting, setWaiting] = useState(false);
+  const [startedOn, setStartedOn] = useState<string | null>(null);
+  // Counts here add this session's cards to what was done before it, so pin
+  // the data at Start: an update must not count them twice.
+  const [pinned, setPinned] = useState<DailySession | null>(null);
+
+  const { pending } = useOutboxState();
+  const { latest, status } = useToday(rendered, phase === "study", pending);
+  const day = useDay();
+  const initial = useMemo(
+    () => pinned ?? (day ? rollForward(latest, day) : latest),
+    [pinned, latest, day],
+  );
+
   useEffect(() => {
     // Coming back to a cached copy of this page after studying: get fresh counts.
-    const open = gradeOutbox().withoutDone(initial.cards, initial.loadedAt);
-    if (open.length < initial.cards.length && navigator.onLine) router.refresh();
+    const open = gradeOutbox().withoutDone(rendered.cards, rendered.loadedAt);
+    if (open.length < rendered.cards.length) void todayStore().update();
     // Only on arrival. During a session the queue below is the truth.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (phase !== "end") return;
+    // "Done for today" is wrong once the app comes back on another day.
+    const startOver = () => {
+      if (document.visibilityState !== "visible" || startedOn === utcDay()) return;
+      setPhase("start");
+      setSteps(null);
+      setPinned(null);
+      setSeen(new Map());
+      setMissed(new Map());
+      setGraded(new Set());
+      setMoreNote(null);
+    };
+    document.addEventListener("visibilitychange", startOver);
+    return () => document.removeEventListener("visibilitychange", startOver);
+  }, [phase, startedOn]);
+
   const current = phase === "study" ? steps?.[0] : undefined;
 
-  const start = useCallback(() => {
-    // The page may be an offline copy, so drop what was finished since.
+  const start = useCallback(async () => {
+    let from = initial;
+    if (!steps && status === "updating") {
+      // An old copy has an old queue, and its audio links have run out. Give
+      // the new data a moment, but don't make a weak signal block studying.
+      setWaiting(true);
+      const timeout = new Promise<null>((done) => setTimeout(done, START_WAIT_MS, null));
+      from = (await Promise.race([todayStore().update(), timeout])) ?? initial;
+      setWaiting(false);
+    }
     const queue =
-      steps ??
-      initialSteps(gradeOutbox().withoutDone(initial.cards, initial.loadedAt));
-    setPinned(initial);
+      steps ?? initialSteps(gradeOutbox().withoutDone(from.cards, from.loadedAt));
+    setPinned(from);
+    setStartedOn(utcDay());
     setSteps(queue);
     setPhase(queue.length > 0 ? "study" : "end");
-  }, [initial, steps]);
+  }, [initial, steps, status]);
 
   const finishStep = useCallback(
     (result: "met" | ReviewGrade | "known") => {
@@ -240,6 +279,9 @@ export function DailySessionView({ session }: { session: Promise<DailySession> }
       initial={initial}
       remaining={steps}
       studiedNow={graded.size}
+      status={status}
+      live={day != null}
+      waiting={waiting}
       onStart={start}
     />
   );
@@ -340,20 +382,29 @@ function StartScreen({
   initial,
   remaining,
   studiedNow,
+  status,
+  live,
+  waiting,
   onStart,
 }: {
   initial: DailySession;
   remaining: StudyStep[] | null;
   studiedNow: number;
+  status: TodayState["status"];
+  /** False on the server, where this phone's finished cards are unknown. */
+  live: boolean;
+  waiting: boolean;
   onStart: () => void;
 }) {
   const { due, fresh } = useMemo(() => {
     const cards = remaining
       ? [...new Map(remaining.map((s) => [s.card.key, s.card])).values()]
-      : initial.cards;
+      : live
+        ? gradeOutbox().withoutDone(initial.cards, initial.loadedAt)
+        : initial.cards;
     const newCount = cards.filter((c) => c.kind === "new").length;
     return { due: cards.length - newCount, fresh: newCount };
-  }, [initial.cards, remaining]);
+  }, [initial, remaining, live]);
   const total = due + fresh;
   const paused = remaining != null && studiedNow > 0;
   const longBreak =
@@ -363,9 +414,20 @@ function StartScreen({
   const canSort = initial.sortable > 0;
 
   return (
-    <div className="flex flex-col gap-4">
+    // The service worker saves this page only if it finds this attribute.
+    <div className="flex flex-col gap-4" data-today-ready>
       <h1 className="sr-only">Today</h1>
       <section className="hero flex flex-col items-center gap-6 rounded-[1.75rem] px-6 pb-6 pt-10 text-center">
+        {status !== "idle" && remaining == null ? (
+          <p
+            role="status"
+            className="absolute inset-x-0 top-3 flex items-center justify-center gap-2 text-[13px] opacity-80"
+          >
+            {status === "updating" ? <LoadingStar size={14} /> : null}
+            {status === "updating" ? "Updating" : "Couldn't update"} · from{" "}
+            {copyTime(initial.loadedAt)}
+          </p>
+        ) : null}
         <div className="flex flex-col gap-1">
           <Arabic className="text-5xl leading-[1.5]">
             {longBreak ? "أهلا وسهلا" : total > 0 ? "يلّا نبلّش" : "برافو عليك"}
@@ -389,9 +451,11 @@ function StartScreen({
             <button
               type="button"
               onClick={onStart}
-              className="hero-button min-h-14 w-full rounded-[var(--radius-md)] text-lg font-semibold active:scale-[0.99]"
+              disabled={waiting}
+              className="hero-button flex min-h-14 w-full items-center justify-center gap-3 rounded-[var(--radius-md)] text-lg font-semibold active:scale-[0.99]"
             >
-              {paused ? "Continue" : "Start"}
+              {waiting ? <LoadingStar size={20} /> : null}
+              {waiting ? "Getting today's cards" : paused ? "Continue" : "Start"}
             </button>
           </>
         ) : null}
@@ -600,8 +664,9 @@ function EndScreen({
         type="button"
         onClick={onMore}
         disabled={loadingMore}
-        className="min-h-14 rounded-[var(--radius-md)] bg-[var(--accent-soft)] text-base font-semibold text-[var(--accent)] active:scale-[0.99] disabled:opacity-60"
+        className="flex min-h-14 items-center justify-center gap-3 rounded-[var(--radius-md)] bg-[var(--accent-soft)] text-base font-semibold text-[var(--accent)] active:scale-[0.99]"
       >
+        {loadingMore ? <LoadingStar size={20} /> : null}
         {loadingMore ? "Loading…" : "5 more"}
       </button>
       {moreNote ? (
@@ -629,9 +694,12 @@ export function OutboxNotice() {
 export function DailySessionSkeleton() {
   return (
     <div className="flex flex-col gap-4" aria-busy="true">
-      <div className="h-72 rounded-[1.75rem] bg-[var(--line)] opacity-60 motion-safe:animate-pulse" />
-      <div className="h-20 rounded-[var(--radius-md)] bg-[var(--line)] opacity-50 motion-safe:animate-pulse" />
-      <div className="h-40 rounded-[var(--radius-md)] bg-[var(--line)] opacity-40 motion-safe:animate-pulse" />
+      <div className="hero flex h-72 items-center justify-center rounded-[1.75rem] [--star-letter:var(--hero)]">
+        <span className="sr-only">Loading…</span>
+        <LoadingStar size={96} />
+      </div>
+      <div className="h-20 rounded-[var(--radius-md)] bg-[var(--line)] opacity-50" />
+      <div className="h-40 rounded-[var(--radius-md)] bg-[var(--line)] opacity-40" />
     </div>
   );
 }

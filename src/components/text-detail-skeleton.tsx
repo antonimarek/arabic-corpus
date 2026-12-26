@@ -1,3 +1,4 @@
+import { LoadingLine } from "@/components/loading-star";
 import type { TextShell } from "@/lib/text-detail";
 
 export function TextDetailSkeleton({ shell }: { shell: TextShell }) {
@@ -25,7 +26,7 @@ export function TextDetailSkeleton({ shell }: { shell: TextShell }) {
         {shell.arabic}
       </div>
 
-      <p className="text-sm text-[var(--ink-muted)]">Loading text…</p>
+      <LoadingLine>Loading text…</LoadingLine>
     </article>
   );
 }

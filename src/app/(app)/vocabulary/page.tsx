@@ -1,3 +1,4 @@
+import { LoadingLine } from "@/components/loading-star";
 import { Suspense } from "react";
 import Link from "next/link";
 
@@ -44,11 +45,7 @@ export default async function VocabularyPage() {
         </p>
       ) : (
         <Suspense
-          fallback={
-            <p className="text-[15px] text-[var(--ink-muted)]">
-              Loading vocabulary…
-            </p>
-          }
+          fallback={<LoadingLine>Loading vocabulary…</LoadingLine>}
         >
           <VocabularyList
             rows={rows.map((row) => {

@@ -1,3 +1,4 @@
+import { ForgetSavedPages } from "@/app/login/forget-saved-pages";
 import { LoginForm } from "@/app/login/login-form";
 
 type LoginPageProps = {
@@ -15,6 +16,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
 
   return (
     <main className="mx-auto flex min-h-full w-full max-w-md flex-col justify-center gap-8 px-6 py-16">
+      <ForgetSavedPages />
       <header className="flex flex-col gap-2">
         <p className="font-arabic text-2xl text-[var(--ink)]" lang="ar" dir="rtl">
           عربي

@@ -1,5 +1,6 @@
 "use client";
 
+import { LoadingLine } from "@/components/loading-star";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -141,9 +142,7 @@ export function FocusTargetStrip({ textId, focus }: FocusTargetStripProps) {
               {searchError}
             </p>
           ) : searching ? (
-            <p className="px-1 py-2 text-sm text-[var(--ink-muted)]">
-              Searching…
-            </p>
+            <LoadingLine className="px-1 py-2">Searching…</LoadingLine>
           ) : options.length === 0 ? (
             <p className="px-1 py-2 text-sm text-[var(--ink-muted)]">
               No matches.
